@@ -22,7 +22,7 @@ struct Uniforms {
     var p2 = SIMD4<Float>()         // mouth, spinner (-1 = none), nose, eye size
     var p3 = SIMD4<Float>()         // shadow alpha, pupil size, animal, unused
 }
-enum Part: Float { case body = 0, neck, head, foreleg, forelow, hindleg, hindlow, paw, ear, tail, acc, white, muzzle }
+enum Part: Float { case body = 0, neck, head, foreleg, forelow, hindleg, hindlow, paw, ear, tail, acc, white, muzzle, quill, quillCoat }
 
 struct RigFrame {
     var prims: [Prim] = []
@@ -34,6 +34,10 @@ struct RigFrame {
 func projectGround(_ x: Float, _ y: Float) -> V2 { V2(x, y * camS) }
 
 func buildRig(_ pose: Pose, style s: Style, heading: Float, eyes: EyeMode, spinner: Float, time: Float, shadow: Float = 1, wind: Float = 0) -> RigFrame {
+    var pose = pose
+    if s.animal == .hedgehog {
+        pose.hip.z *= 0.82; pose.chest.z *= 0.82; pose.head.z *= 0.79
+    }
     var out = RigFrame()
     let ch = cos(heading), sh = sin(heading)
     let cx = cos(pose.rollX), sx = sin(pose.rollX), cy = cos(pose.rollY), sy = sin(pose.rollY)
@@ -69,6 +73,22 @@ func buildRig(_ pose: Pose, style s: Style, heading: Float, eyes: EyeMode, spinn
     let hr = pose.hipR * s.chub, cr = pose.chestR * s.chub
     add(pose.hip, hr, pose.chest, cr, .body, k: 0, up: dorsal)
 
+    // Hedgehog coat and tapered quills, anchored to the animated torso.
+    if s.animal == .hedgehog {
+        let side = V3(0, 1, 0)
+        add(pose.hip + dorsal * 5, hr * 0.94, pose.chest + dorsal * 4, cr * 0.92, .quillCoat, k: 3)
+        for row in 0..<6 {
+            let t = Float(row) / 5, center = simd_mix(pose.hip, pose.chest, V3(repeating: t)), r = mix(hr, cr, t)
+            for col in -2...2 {
+                let angle = Float(col) * 0.62 + (row.isMultiple(of: 2) ? 0.10 : -0.10)
+                let radial = dorsal * cos(angle) + side * sin(angle)
+                let root = center + radial * (r * 0.84) - axis * (row == 0 ? 4 : 0)
+                let tip = root + radial * (8 + Float((row + col + 2) % 3) * 1.2) - axis * 7
+                add(root, 4.2, tip, 0.7, .quill, k: 0.6, up: radial)
+            }
+        }
+    }
+
     // Head frame
     let cyaw = cos(pose.headYaw), syaw = sin(pose.headYaw), cp = cos(pose.headPitch), sp = sin(pose.headPitch), cr2 = cos(pose.headRoll), sr = sin(pose.headRoll)
     let F = V3(cyaw * cp, syaw * cp, sp), L0 = V3(-syaw, cyaw, 0), U0 = simd_cross(F, L0)
@@ -82,6 +102,8 @@ func buildRig(_ pose: Pose, style s: Style, heading: Float, eyes: EyeMode, spinn
     if s.animal == .fox || s.animal == .dog { add(H(8, 0, -6), 10 * hs, H(s.animal == .fox ? 23 : 19, 0, -7), (s.animal == .fox ? 3.2 : 7) * hs, .muzzle, k: 5, up: U) }
     if s.animal == .bear { add(H(8, 0, -6), 9 * hs, H(15, 0, -6), 7 * hs, .muzzle, k: 3, up: U) }
 
+    if s.animal == .hedgehog { add(H(8, 0, -5), 9 * hs, H(23, 0, -6), 3.1 * hs, .muzzle, k: 4, up: U) }
+
     // Ears
     let e = s.ears, back = pose.earBack
     for side in [Float(1), -1] {
@@ -91,6 +113,8 @@ func buildRig(_ pose: Pose, style s: Style, heading: Float, eyes: EyeMode, spinn
             let mid = H(-3 - 18 * flop, side * 9, 12 + 22 * e), tip = H(-4 - 46 * flop, side * (11 + 6 * flop), 10 + 46 * e * (1 - flop * 0.5))
             add(H(-1, side * 7, 11), 6, mid, 7.2, .ear, k: 5, up: F, t0: 0, t1: 0.5, side: side)
             add(mid, 7.2, tip, 3.6, .ear, k: 3, up: F, t0: 0.5, t1: 1, side: side)
+        case .hedgehog:
+            add(H(-3, side * 12, 9), 5 * e, H(-5 - 3 * back, side * 14, 15), 4.5 * e, .ear, k: 2, up: F, side: side)
         case .bear:
             add(H(-2, side * 12, 12), 7 * e, H(-3 - 4 * back, side * 14, 17), 7 * e, .ear, k: 2, up: F, side: side)
         case .dog:
@@ -121,10 +145,11 @@ func buildRig(_ pose: Pose, style s: Style, heading: Float, eyes: EyeMode, spinn
     // Tail
     var tp = pose.hip + pose.tailBase, el = pose.tailUp, sd = pose.tailSide
     var tailBones = [flat(pose.hip), flat(tp)]
-    let short = s.animal == .bunny || s.animal == .bear
+    let short = s.animal == .bunny || s.animal == .bear || s.animal == .hedgehog
     if short {
         let n = pose.hip + V3(-hr * 0.95, 0, 4)
-        add(n, 7 * s.tail, n + V3(-1, 0, 1), 7 * s.tail, s.animal == .bunny ? .white : .tail, k: 1)
+        let r: Float = s.animal == .hedgehog ? 4 * s.tail : 7 * s.tail
+        add(n, r, n + V3(-1, 0, 1), r, s.animal == .bunny ? .white : .tail, k: 1)
     } else {
         let n = 18, seg = 60 * s.tail * (1 - pose.tuck * 0.55) / Float(n)
         for i in 0..<n {

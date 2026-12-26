@@ -19,7 +19,7 @@ struct Uniforms
     public V4 p2;       // mouth, spinner (-1 = none), nose, eye size
     public V4 p3;       // shadow alpha, pupil size, animal, unused
 }
-enum Part { body = 0, neck, head, foreleg, forelow, hindleg, hindlow, paw, ear, tail, acc, white, muzzle }
+enum Part { body = 0, neck, head, foreleg, forelow, hindleg, hindlow, paw, ear, tail, acc, white, muzzle, quill, quillCoat }
 
 sealed class RigFrame
 {
@@ -73,7 +73,10 @@ sealed class Rig
         o.bones.Add(new[] { Flat(root), Flat(knee), Flat(paw), Flat(foot) });
     }
 
-    public static RigFrame Build(Pose pose, Style s, float heading, EyeMode eyes, float spinner, float time, float shadow = 1) => new Rig(pose, heading).Run(s, eyes, spinner, time, shadow);
+    public static RigFrame Build(Pose pose, Style s, float heading, EyeMode eyes, float spinner, float time, float shadow = 1) {
+        if (s.animal == Animal.hedgehog) { pose.hip.z *= 0.82f; pose.chest.z *= 0.82f; pose.head.z *= 0.79f; }
+        return new Rig(pose, heading).Run(s, eyes, spinner, time, shadow);
+    }
 
     RigFrame Run(Style s, EyeMode eyes, float spinner, float time, float shadow)
     {
@@ -82,6 +85,25 @@ sealed class Rig
         var dorsal = (new V3(-axis.z, 0, axis.x) + new V3(0, 0, 0.001f)).Unit;
         float hr = pose.hipR * s.chub, cr = pose.chestR * s.chub;
         Add(pose.hip, hr, pose.chest, cr, Part.body, 0, dorsal);
+
+        // Hedgehog coat and tapered quills, anchored to the animated torso.
+        if (s.animal == Animal.hedgehog)
+        {
+            var side = new V3(0, 1, 0);
+            Add(pose.hip + dorsal * 5, hr * 0.94f, pose.chest + dorsal * 4, cr * 0.92f, Part.quillCoat, 3);
+            for (int row = 0; row < 6; row++)
+            {
+                float t = row / 5f, r = hr + (cr - hr) * t; var center = V3.Mix(pose.hip, pose.chest, t);
+                for (int col = -2; col <= 2; col++)
+                {
+                    float angle = col * 0.62f + (row % 2 == 0 ? 0.10f : -0.10f);
+                    var radial = dorsal * cos(angle) + side * sin(angle);
+                    var root = center + radial * (r * 0.84f) - axis * (row == 0 ? 4 : 0);
+                    var tip = root + radial * (8 + (row + col + 2) % 3 * 1.2f) - axis * 7;
+                    Add(root, 4.2f, tip, 0.7f, Part.quill, 0.6f, radial);
+                }
+            }
+        }
 
         // Head frame
         float cyaw = cos(pose.headYaw), syaw = sin(pose.headYaw), cp = cos(pose.headPitch), sp = sin(pose.headPitch), cr2 = cos(pose.headRoll), sr = sin(pose.headRoll);
@@ -95,6 +117,8 @@ sealed class Rig
         if (fox || s.animal == Animal.dog) Add(H(8, 0, -6), 10 * hs, H(fox ? 23 : 19, 0, -7), (fox ? 3.2f : 7) * hs, Part.muzzle, 5, U);
         if (s.animal == Animal.bear) Add(H(8, 0, -6), 9 * hs, H(15, 0, -6), 7 * hs, Part.muzzle, 3, U);
 
+        if (s.animal == Animal.hedgehog) Add(H(8, 0, -5), 9 * hs, H(23, 0, -6), 3.1f * hs, Part.muzzle, 4, U);
+
         // Ears
         float e = s.ears, back = pose.earBack;
         foreach (float side in new[] { 1f, -1f })
@@ -106,6 +130,7 @@ sealed class Rig
                 Add(H(-1, side * 7, 11), 6, mid, 7.2f, Part.ear, 5, F, 0, 0.5f, side);
                 Add(mid, 7.2f, tip, 3.6f, Part.ear, 3, F, 0.5f, 1, side);
             }
+            else if (s.animal == Animal.hedgehog) Add(H(-3, side * 12, 9), 5 * e, H(-5 - 3 * back, side * 14, 15), 4.5f * e, Part.ear, 2, F, side: side);
             else if (s.animal == Animal.bear) Add(H(-2, side * 12, 12), 7 * e, H(-3 - 4 * back, side * 14, 17), 7 * e, Part.ear, 2, F, side: side);
             else if (s.animal == Animal.dog)
             {
@@ -127,10 +152,11 @@ sealed class Rig
         // Tail
         var tp = pose.hip + pose.tailBase; float el = pose.tailUp, sd = pose.tailSide;
         var tail = new List<V2> { Flat(pose.hip), Flat(tp) };
-        if (s.animal == Animal.bunny || s.animal == Animal.bear)
+        if (s.animal == Animal.bunny || s.animal == Animal.bear || s.animal == Animal.hedgehog)
         {
             var n = pose.hip + new V3(-hr * 0.95f, 0, 4);
-            Add(n, 7 * s.tail, n + new V3(-1, 0, 1), 7 * s.tail, s.animal == Animal.bunny ? Part.white : Part.tail, 1);
+            float r = s.animal == Animal.hedgehog ? 4 * s.tail : 7 * s.tail;
+            Add(n, r, n + new V3(-1, 0, 1), r, s.animal == Animal.bunny ? Part.white : Part.tail, 1);
         }
         else
         {

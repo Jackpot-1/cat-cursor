@@ -120,6 +120,16 @@ enum SelfTest {
             }
             Lang.use("en")
         }
+        // Hedgehog uses its own rig but reuses every motion.
+        if let hedgehog = Style.builtins.first(where: { $0.id == "hedgehog" }) {
+            let a = Animator()
+            for act in Act.allCases {
+                a.play(act); a.seek(0.4)
+                let f = buildRig(a.pose, style: hedgehog, heading: -1.7, eyes: a.eyes, spinner: -1, time: 0.4)
+                check("hedgehog \(act.rawValue): quill geometry", f.prims.filter { $0.info.x == Part.quill.rawValue }.count == 30 && f.prims.count < 100 && f.prims.allSatisfy { $0.a.x.isFinite && $0.b.y.isFinite })
+            }
+            check("hedgehog voice uses existing squeak", Sounds.name(.meow, .hedgehog) == "voice-bunny")
+        } else { check("hedgehog preset is present", false) }
         // Heroes
         check("six heroes", Style.builtins.filter { $0.power != .none }.count == 6)
         let old = #"{"pattern":1,"name":"Old","accent":"E5B437","accessory":"collar","fluff":1,"outline":"FAFAF7","ears":1,"word":"MEOW!","head":1,"emoji":"🐸","pupil":"15181C","eye":"F2D24B","accessoryColor":"D8392F","animal":"cat","eyeSize":1,"outlineWidth":1,"fur2":"59626F","pupilSize":0.8,"inner":"C8A3A6","nose":true,"chub":1,"tail":1,"id":"OLD","fur":"8E97A3"}"#
