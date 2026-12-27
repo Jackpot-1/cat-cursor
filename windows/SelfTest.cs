@@ -49,6 +49,17 @@ static class SelfTest
             Check("glides along while " + n, stalls == 0 && busy == 100 && far < 260, $"{stalls} stalls, {busy} frames, {far:0} away");
         }
         f = Fresh(); s = Go(60, f, (t, i) => At(500, 500)); Check("sits, then sleeps", s.Contains(Act.sit) && f.anim.act == Act.sleep); Check("wakes", Go(0.3, f, (t, i) => At(530, 500)).Contains(Act.wake));
+        // Use the real follower rather than fixed snapshots: an animation ending
+        // must not stop the idle clock, breathing, or future transitions.
+        var quietFollower = Fresh(); quietFollower.anim.animal = Animal.hedgehog; quietFollower.toy = Plaything.yarn;
+        var quietMoves = Go(100, quietFollower, (time, i) => At(500, 500));
+        float sleepClock = quietFollower.anim.time, sleepHead = quietFollower.anim.pose.head.z;
+        Go(0.7, quietFollower, (time, i) => At(500, 500));
+        Check("hedgehog loops through quiet moves and continues breathing after sleep", quietMoves.Contains(Act.play) &&
+            quietMoves.Contains(Act.sit) && quietFollower.anim.act == Act.sleep &&
+            quietFollower.anim.time > sleepClock + 0.5f && Math.Abs(quietFollower.anim.pose.head.z - sleepHead) > 0.001f);
+        var wakeMoves = Go(1.3, quietFollower, (time, i) => At(530, 500));
+        Check("hedgehog leaves sleep and resumes after one-shot wake", wakeMoves.Contains(Act.wake) && quietFollower.anim.act != Act.wake);
         f = Fresh(); f.allowSleep = false; Check("no nap when off", !Go(60, f, (t, i) => At(500, 500)).Contains(Act.sleep));
         Follower Left(Plaything toy) { var q = Fresh(); q.toy = toy; return q; }
         f = Left(Plaything.yarn); Check("does not play too soon", !Go(8, f, (t, i) => At(500, 500)).Contains(Act.play)); s = Go(40, f, (t, i) => At(500, 500));
@@ -232,7 +243,7 @@ static class SelfTest
         };
         o.watch = (t, s, f) => { frames++; seen.Add(f.anim.act); if (t > next) { next = t + 0.5; s.bmp.Save(Path.Combine(dir, $"frame{++n:00}.png"), ImageFormat.Png); } };
         var w = System.Diagnostics.Stopwatch.StartNew(); o.Start(); Thread.Sleep(4800); Shot(Path.Combine(dir, "screen.png")); end.WaitOne(20000); double secs = w.Elapsed.TotalSeconds; o.Stop();
-        Check("the cat runs on screen", o.failed == null && frames > 50, $"{frames} frames in {secs:0.0} s, software drawing: {Renderer.Shared.Software} {o.failed}");
+        Check("the cat runs on screen", o.failed == null && frames > 50, $"{frames} frames in {secs:0.0} s, render recoveries: {o.renderRecoveries} {o.failed}");
         foreach (var a in new[] { Act.run, Act.leftPaw, Act.roll, Act.meow, Act.fall }) Check("shows " + a, seen.Contains(a));
 
         // Exercise the same HWND through the reported quiet poses, not just one
@@ -265,6 +276,43 @@ static class SelfTest
             Check("hedgehog quiet pose changes always clip the transparent background", exact);
             Shot(Path.Combine(dir, "idle-yarn-region.png"));
         }
+
+        // Inject a render stall just after the hedgehog settles following a tap.
+        // The actual desktop HWND must keep pumping input while the old worker
+        // is blocked, then publish new frames from the independent WARP worker.
+        model.Select(Style.Builtins.First(x => x.animal == Animal.hedgehog).id);
+        using (var finished = new ManualResetEvent(false))
+        {
+            var stalled = new Overlay(model) { done = () => finished.Set() };
+            int injected = 0, ticksAtStall = 0, afterRecovery = 0;
+            bool tapped = false;
+            stalled.script = time =>
+            {
+                if (time > 13) return null;
+                var m = At(cx, cy);
+                if (time > 0.4 && !tapped) { m.leftClicks = 1; tapped = true; }
+                return m;
+            };
+            stalled.renderDelayForTest = anim =>
+            {
+                if (tapped && anim.time > 1.4f && anim.act == Act.idle && Interlocked.CompareExchange(ref injected, 1, 0) == 0)
+                {
+                    ticksAtStall = Volatile.Read(ref stalled.uiTicks);
+                    Thread.Sleep(6500);
+                }
+            };
+            stalled.watch = (time, surface, actor) =>
+            {
+                if (Volatile.Read(ref stalled.renderRecoveries) > 0) afterRecovery++;
+            };
+            stalled.Start();
+            bool ended = finished.WaitOne(24000);
+            stalled.Stop();
+            Check("desktop message loop stays alive through an injected idle render hang", ended && injected == 1 &&
+                stalled.uiTicks - ticksAtStall > 100 && stalled.failed == null);
+            Check("new frames resume from the fallback renderer after idle hang", stalled.renderRecoveries == 1 && afterRecovery > 2, afterRecovery);
+        }
+        model.Select("marmalade");
 
         // Real input, sent through Windows itself
         long arrow = SystemPointer.Fingerprint(); seen.Clear(); o = new Overlay(model); o.watch = (t, s, f) => { lock (seen) seen.Add(f.anim.act); };

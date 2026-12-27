@@ -161,6 +161,8 @@ sealed unsafe class Renderer : IDisposable
 {
     static Renderer shared; static readonly object gate = new object();
     public static Renderer Shared { get { lock (gate) return shared ?? (shared = new Renderer()); } }
+    // The desktop worker owns its own device and never waits on the studio renderer's lock.
+    public static Renderer Dedicated(bool forceSoftware) => new Renderer(forceSoftware);
     public bool Software { get; private set; }
     bool failNextDrawForTest;
     const int StillDrawing = unchecked((int)0x887A000A);
