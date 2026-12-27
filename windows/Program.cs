@@ -13,6 +13,7 @@ static class Program
 {
     public static readonly string Exe = Process.GetCurrentProcess().MainModule.FileName;
     const string Id = @"Local\CatCursor.App";
+    public static readonly string VersionLabel = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version.ToString(3);
     static Tray tray;
 
     [DllImport("kernel32.dll")] static extern bool AttachConsole(int pid);
@@ -44,7 +45,15 @@ static class Program
     {
         using (var one = new Mutex(true, Id, out bool first)) using (var show = new EventWaitHandle(false, EventResetMode.AutoReset, Id + ".Show"))
         {
-            if (!first) { show.Set(); return 0; }       // already running: just open its window
+            if (!first)
+            {
+                // Opening a new download must not silently leave the previous executable running.
+                if (!EventWaitHandle.TryOpenExisting(Id + ".Version." + VersionLabel, out var running))
+                    MessageBox.Show("An older Cat Cursor is still running. Right-click its tray icon and choose Quit, then open this new version.", "Cat Cursor " + VersionLabel, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                else { running.Dispose(); show.Set(); }
+                return 0;
+            }
+            using var version = new EventWaitHandle(false, EventResetMode.ManualReset, Id + ".Version." + VersionLabel);
             AppDomain.CurrentDomain.UnhandledException += (o, e) => SystemPointer.Restore(true);
             AppDomain.CurrentDomain.ProcessExit += (o, e) => SystemPointer.Restore();
             Process.Start(new ProcessStartInfo(Exe, "--guard " + Process.GetCurrentProcess().Id) { UseShellExecute = false });
@@ -70,6 +79,12 @@ static class Program
         return 0;
     }
 
+    public static void RenderNote(string message)
+    {
+        try { File.AppendAllText(Path.Combine(Store.Folder, "errors.txt"), DateTime.Now + " [" + VersionLabel + "] " + message + "\n"); }
+        catch (IOException) { } catch (UnauthorizedAccessException) { }
+    }
+
     static int told;
     public static void Oops(Exception e)
     {
@@ -88,7 +103,7 @@ sealed class Tray : NativeWindow, IDisposable
     {
         model = m; overlay = o; app = a; CreateHandle(new CreateParams());
         Native.RegisterHotKey(Handle, 1, 0x4000 | 1 | 2 | 4, 'C');       // Ctrl + Alt + Shift + C
-        icon = new NotifyIcon { Text = "Cat Cursor", ContextMenuStrip = new ContextMenuStrip { ImageScalingSize = new Size(28, 28) } };
+        icon = new NotifyIcon { Text = "Cat Cursor " + Program.VersionLabel, ContextMenuStrip = new ContextMenuStrip { ImageScalingSize = new Size(28, 28) } };
         icon.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) OpenStudio(); };
         icon.ContextMenuStrip.Opening += (s, e) => { Fill(icon.ContextMenuStrip.Items); e.Cancel = false; };
         Fill(icon.ContextMenuStrip.Items); Draw(); icon.Visible = true; model.Changed += Draw;

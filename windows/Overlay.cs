@@ -2,13 +2,14 @@ using System;
 using System.Collections.Concurrent;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Linq;
 using System.Threading;
 using System.Windows.Forms;
 
 /// A see-through window that always stays on top.
 class Layer : NativeWindow, IDisposable
 {
-    Surface s; readonly bool clickable;
+    Surface s; readonly bool clickable; int[] lastRegion; bool regionWarning, backdropWarning, presentWarning;
     public Layer(bool clickable) { this.clickable = clickable; CreateHandle(new CreateParams { Caption = "Cat Cursor layer", Style = unchecked((int)0x80000000), ExStyle = 0x80000 | 0x8 | 0x80 | 0x08000000 | (clickable ? 0 : 0x20) }); }
     protected override void WndProc(ref Message m) { if (m.Msg == 0x14) { m.Result = (IntPtr)1; return; } if (!clickable && m.Msg == 0x84) { m.Result = (IntPtr)(-1); return; } if (!clickable && m.Msg == 0x21) { m.Result = (IntPtr)3; return; } base.WndProc(ref m); }
     public Surface Canvas(int w, int h) { if (s == null || s.w != w || s.h != h) { s?.Dispose(); s = new Surface(w, h); } return s; }
@@ -17,7 +18,34 @@ class Layer : NativeWindow, IDisposable
         var at = new Native.POINT { x = x, y = y }; var zero = new Native.POINT(); var size = new Native.SIZE { w = s.w, h = s.h };
         var b = new Native.BLEND { alpha = (byte)Math.Round(255 * Math.Max(0, Math.Min(1, alpha))), format = 1 };
         s.PrepareForPresentation();
-        Native.UpdateLayeredWindow(Handle, IntPtr.Zero, ref at, ref size, s.dc, ref zero, 0, ref b, 2);
+        if (s.RecoveredOpaqueBackdrop && !backdropWarning)
+        {
+            backdropWarning = true;
+            Program.RenderNote("Recovered opaque black pixels at all four canvas corners.");
+        }
+        // A layered window's alpha is normally sufficient. A physical window region
+        // also excludes every empty pixel even if desktop composition ignores alpha.
+        // Don't change the region on invisible frames, or when the silhouette is unchanged.
+        if (b.alpha != 0)
+        {
+            var next = s.VisibleRegion();
+            if (lastRegion == null || !lastRegion.SequenceEqual(next))
+            {
+                IntPtr region = next[2] == 0 ? Native.CreateRectRgn(0, 0, 0, 0) :
+                    Native.ExtCreateRegion(IntPtr.Zero, (uint)(next.Length * sizeof(int)), next);
+                if (region != IntPtr.Zero && Native.SetWindowRgn(Handle, region, true) != 0) lastRegion = next;
+                else
+                {
+                    if (region != IntPtr.Zero) Native.DeleteObject(region);
+                    if (!regionWarning) { regionWarning = true; Program.RenderNote("Could not set transparent window region."); }
+                }
+            }
+        }
+        if (!Native.UpdateLayeredWindow(Handle, IntPtr.Zero, ref at, ref size, s.dc, ref zero, 0, ref b, 2) && !presentWarning)
+        {
+            presentWarning = true;
+            Program.RenderNote("UpdateLayeredWindow failed: " + System.Runtime.InteropServices.Marshal.GetLastWin32Error());
+        }
     }
     public void Show(bool on) => Native.ShowWindow(Handle, on ? 8 : 0);
     public void Raise() => Native.SetWindowPos(Handle, (IntPtr)(-1), 0, 0, 0, 0, 0x413);        // other always-on-top windows may have covered us

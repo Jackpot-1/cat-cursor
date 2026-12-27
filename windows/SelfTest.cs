@@ -150,6 +150,23 @@ static class SelfTest
             canvas.Clear(); canvas.DrawEffects(g => { });
             Check("cached effect layer clears on the next frame", canvas.bmp.GetPixel(24, 24).A == 0);
         }
+        using (var canvas = new Surface(40, 40))
+        {
+            canvas.Clear();
+            canvas.DrawEffects(g => { g.Clear(Color.Black); g.FillRectangle(Brushes.White, 10, 10, 20, 20); g.FillRectangle(Brushes.Black, 14, 14, 12, 12); });
+            canvas.PrepareForPresentation();
+            Check("opaque-black canvas recovery preserves enclosed black pixels",
+                canvas.RecoveredOpaqueBackdrop && canvas.bmp.GetPixel(0, 0).A == 0 &&
+                canvas.bmp.GetPixel(20, 20).A == 255 && canvas.bmp.GetPixel(20, 20).R == 0);
+            var data = canvas.VisibleRegion();
+            var region = Native.ExtCreateRegion(IntPtr.Zero, (uint)(data.Length * sizeof(int)), data);
+            try { Check("visible region omits canvas corners and keeps opaque body",
+                region != IntPtr.Zero && !Native.PtInRegion(region, 0, 0) && Native.PtInRegion(region, 20, 20)); }
+            finally { if (region != IntPtr.Zero) Native.DeleteObject(region); }
+            canvas.Clear(); canvas.DrawEffects(g => g.FillRectangle(Brushes.Red, 5, 5, 5, 5));
+            canvas.PrepareForPresentation();
+            Check("normal transparency is not treated as corrupt", !canvas.RecoveredOpaqueBackdrop && canvas.bmp.GetPixel(6, 6).A == 255);
+        }
         var js = new System.Web.Script.Serialization.JavaScriptSerializer(); int lost = 0;
         for (int i = 0; i < 200; i++) { var r = Style.Surprise(); if (Style.FromJson(js.Deserialize<Dictionary<string, object>>(js.Serialize(r.ToJson()))).Key != r.Key) lost++; } Check("styles survive saving", lost == 0, lost);
         var mac = Style.FromJson(js.Deserialize<Dictionary<string, object>>("{\"id\":\"X\",\"name\":\"From a Mac\",\"animal\":\"fox\",\"pattern\":2,\"accessory\":\"bow\",\"fluff\":2.4000000953674316,\"nose\":true,\"emoji\":\"\U0001F438\"}")); Check("opens a style made on a Mac", mac.animal == Animal.fox && mac.pattern == Pattern.tuxedo && mac.accessory == Accessory.bow && mac.nose);
@@ -197,6 +214,27 @@ static class SelfTest
         var w = System.Diagnostics.Stopwatch.StartNew(); o.Start(); Thread.Sleep(4800); Shot(Path.Combine(dir, "screen.png")); end.WaitOne(20000); double secs = w.Elapsed.TotalSeconds; o.Stop();
         Check("the cat runs on screen", o.failed == null && frames > 50, $"{frames} frames in {secs:0.0} s, software drawing: {Renderer.Shared.Software} {o.failed}");
         foreach (var a in new[] { Act.run, Act.leftPaw, Act.roll, Act.meow, Act.fall }) Check("shows " + a, seen.Contains(a));
+
+        // Exercise the physical desktop region with the exact idle yarn pose from the reported bug.
+        using (var layer = new Layer(false))
+        {
+            var pet = Style.Builtins.First(x => x.animal == Animal.hedgehog);
+            var idle = new Animator { animal = pet.animal, heading = -2.35f, toys = Plaything.yarn };
+            idle.play(Act.play); idle.seek(1.5f);
+            var surface = layer.Canvas(240, 220); Still.Live(surface, idle, pet, 1);
+            layer.Present((int)cx - 120, (int)-cy - 110, 1); layer.Show(true);
+            var region = Native.CreateRectRgn(0, 0, 0, 0);
+            try
+            {
+                int type = Native.GetWindowRgn(layer.Handle, region);
+                bool exact = type >= 2;
+                for (int y = 0; y < 220; y += 4) for (int x = 0; x < 240; x += 4)
+                    exact &= Native.PtInRegion(region, x, y) == (surface.bmp.GetPixel(x, y).A != 0);
+                Check("idle yarn desktop window clips every transparent sample", exact);
+                Shot(Path.Combine(dir, "idle-yarn-region.png"));
+            }
+            finally { Native.DeleteObject(region); }
+        }
 
         // Real input, sent through Windows itself
         long arrow = SystemPointer.Fingerprint(); seen.Clear(); o = new Overlay(model); o.watch = (t, s, f) => { lock (seen) seen.Add(f.anim.act); };
