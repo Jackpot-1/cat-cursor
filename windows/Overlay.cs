@@ -10,12 +10,13 @@ class Layer : NativeWindow, IDisposable
 {
     Surface s; readonly bool clickable;
     public Layer(bool clickable) { this.clickable = clickable; CreateHandle(new CreateParams { Caption = "Cat Cursor layer", Style = unchecked((int)0x80000000), ExStyle = 0x80000 | 0x8 | 0x80 | 0x08000000 | (clickable ? 0 : 0x20) }); }
-    protected override void WndProc(ref Message m) { if (!clickable && m.Msg == 0x84) { m.Result = (IntPtr)(-1); return; } if (!clickable && m.Msg == 0x21) { m.Result = (IntPtr)3; return; } base.WndProc(ref m); }
+    protected override void WndProc(ref Message m) { if (m.Msg == 0x14) { m.Result = (IntPtr)1; return; } if (!clickable && m.Msg == 0x84) { m.Result = (IntPtr)(-1); return; } if (!clickable && m.Msg == 0x21) { m.Result = (IntPtr)3; return; } base.WndProc(ref m); }
     public Surface Canvas(int w, int h) { if (s == null || s.w != w || s.h != h) { s?.Dispose(); s = new Surface(w, h); } return s; }
     public void Present(int x, int y, double alpha)
     {
         var at = new Native.POINT { x = x, y = y }; var zero = new Native.POINT(); var size = new Native.SIZE { w = s.w, h = s.h };
         var b = new Native.BLEND { alpha = (byte)Math.Round(255 * Math.Max(0, Math.Min(1, alpha))), format = 1 };
+        s.PrepareForPresentation();
         Native.UpdateLayeredWindow(Handle, IntPtr.Zero, ref at, ref size, s.dc, ref zero, 0, ref b, 2);
     }
     public void Show(bool on) => Native.ShowWindow(Handle, on ? 8 : 0);
@@ -270,7 +271,7 @@ sealed class Yarn
     void Paint()
     {
         red = Model.Red; int n = (int)(64 * S); var c = win.Canvas(n, n); c.Clear();
-        using (var g = Graphics.FromImage(c.bmp)) using (var gold = new SolidBrush(Style.Rgb(red ? "C23A54" : "E5B437"))) using (var ground = new SolidBrush(Color.FromArgb(36, 0, 0, 0)))
+        c.DrawEffects(g => { using (var gold = new SolidBrush(Style.Rgb(red ? "C23A54" : "E5B437"))) using (var ground = new SolidBrush(Color.FromArgb(36, 0, 0, 0)))
         using (var white = new Pen(Color.White, 4.6f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) using (var thread = new Pen(gold, 2) { StartCap = LineCap.Round, EndCap = LineCap.Round }) using (var dark = new Pen(Style.Rgb(red ? "8E2239" : "B98A1E"), 1.1f)) using (var clip = new GraphicsPath())
         {
             Effects.Setup(g, n, (float)S); const float r = 16;
@@ -285,7 +286,9 @@ sealed class Yarn
                 g.Restore(st);
             }
         }
+        });
         win.Present((int)(x - n / 2.0), (int)(y - n / 2.0), 1);
     }
 }
+
 
