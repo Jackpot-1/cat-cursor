@@ -160,6 +160,8 @@ sealed class Surface : IDisposable
 sealed unsafe class Renderer : IDisposable
 {
     static Renderer shared; static readonly object gate = new object();
+    // Bytecode is device-independent. Cache it across studio, overlay and WARP recovery.
+    static byte[] vertexBytecode, pixelBytecode;
     public static Renderer Shared { get { lock (gate) return shared ?? (shared = new Renderer()); } }
     // The desktop worker owns its own device and never waits on the studio renderer's lock.
     public static Renderer Dedicated(bool forceSoftware) => new Renderer(forceSoftware);
@@ -202,18 +204,37 @@ sealed unsafe class Renderer : IDisposable
     {
         // Do not probe a failed hardware device again when recovering.
         Software = warp;
-        IntPtr a = IntPtr.Zero, b = IntPtr.Zero, shader;
+        IntPtr shader;
         try
         {
             Ok(D3D11CreateDevice(IntPtr.Zero, warp ? 5 : 1, IntPtr.Zero, 0x20, IntPtr.Zero, 0, 7, out dev, out _, out ctx),
                 warp ? "Starting WARP Direct3D 11" : "Starting hardware Direct3D 11");
-            a = Compile("vs", "vs_4_0"); b = Compile("fs", "ps_4_0");
-            Ok(((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, IntPtr, IntPtr, IntPtr*, int>)Fn(dev, 12))(dev, Ptr(a), Size(a), IntPtr.Zero, &shader), "Vertex shader"); vs = shader;
-            Ok(((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, IntPtr, IntPtr, IntPtr*, int>)Fn(dev, 15))(dev, Ptr(b), Size(b), IntPtr.Zero, &shader), "Pixel shader"); ps = shader;
+            var a = CachedShader(ref vertexBytecode, "vs", "vs_4_0");
+            var b = CachedShader(ref pixelBytecode, "fs", "ps_4_0");
+            fixed (byte* pa = a, pb = b)
+            {
+                Ok(((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, IntPtr, IntPtr, IntPtr*, int>)Fn(dev, 12))(dev, (IntPtr)pa, (IntPtr)a.Length, IntPtr.Zero, &shader), "Vertex shader"); vs = shader;
+                Ok(((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, IntPtr, IntPtr, IntPtr*, int>)Fn(dev, 15))(dev, (IntPtr)pb, (IntPtr)b.Length, IntPtr.Zero, &shader), "Pixel shader"); ps = shader;
+            }
             cbU = Buffer(sizeof(Uniforms)); cbP = Buffer(sizeof(Prim) * 100);
         }
         catch { DisposeDevice(); throw; }
-        finally { Release(ref a); Release(ref b); }
+    }
+
+    static byte[] CachedShader(ref byte[] cached, string entry, string target)
+    {
+        var existing = System.Threading.Volatile.Read(ref cached);
+        if (existing != null) return existing;
+        // Never hold a shared lock in the compiler; a stuck first compile must
+        // not block a recovery worker. Concurrent startup may compile twice.
+        var blob = Compile(entry, target);
+        try
+        {
+            var bytes = new byte[checked((int)Size(blob).ToInt64())];
+            Marshal.Copy(Ptr(blob), bytes, 0, bytes.Length);
+            return System.Threading.Interlocked.CompareExchange(ref cached, bytes, null) ?? bytes;
+        }
+        finally { Release(ref blob); }
     }
 
     void DisposeDevice()

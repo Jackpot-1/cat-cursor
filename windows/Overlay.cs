@@ -201,6 +201,7 @@ sealed class Overlay
     public Exception failed;
     // Self-test hooks: deliberately stall the render worker and count recoveries.
     internal Action<Animator> renderDelayForTest;
+    internal Action<Follower> observeForTest;
     internal int renderRecoveries, uiTicks;
     string stage = "starting"; long heartbeat;
     void Mark(string name) { Volatile.Write(ref stage, name); Interlocked.Exchange(ref heartbeat, System.Diagnostics.Stopwatch.GetTimestamp()); }
@@ -294,7 +295,7 @@ sealed class Overlay
                 ears.left = ears.right = ears.other = ears.events = 0; ears.scroll = 0;
 
                 Mark("animation step"); double k = model.set.size / 100; follower.size = k; follower.allowSleep = model.set.naps; follower.toy = Toys.Read(model.set.toy); follower.anim.animal = model.Current.animal;
-                var was = follower.pos; follower.step(dt, m);
+                var was = follower.pos; follower.step(dt, m); observeForTest?.Invoke(follower);
                 if (script == null && follower.cue is Act cue) model.Sound(cue);
                 if (mouseChanged || follower.idle < 0.05 || follower.anim.act == Act.roll || deaf || !model.set.hideTyping) typingLeft = 0;
                 typing = model.set.hideTyping && typingLeft > 0 && follower.anim.act != Act.roll;

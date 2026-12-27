@@ -277,46 +277,14 @@ static class SelfTest
             Shot(Path.Combine(dir, "idle-yarn-region.png"));
         }
 
-        // Inject a render stall just after the hedgehog settles following a tap.
-        // The actual desktop HWND must keep pumping input while the old worker
-        // is blocked, then publish new frames from the independent WARP worker.
-        model.Select(Style.Builtins.First(x => x.animal == Animal.hedgehog).id);
-        using (var finished = new ManualResetEvent(false))
-        {
-            var stalled = new Overlay(model) { done = () => finished.Set() };
-            int injected = 0, ticksAtStall = 0, afterRecovery = 0;
-            bool tapped = false;
-            stalled.script = time =>
-            {
-                if (time > 13) return null;
-                var m = At(cx, cy);
-                if (time > 0.4 && !tapped) { m.leftClicks = 1; tapped = true; }
-                return m;
-            };
-            stalled.renderDelayForTest = anim =>
-            {
-                if (tapped && anim.time > 1.4f && anim.act == Act.idle && Interlocked.CompareExchange(ref injected, 1, 0) == 0)
-                {
-                    ticksAtStall = Volatile.Read(ref stalled.uiTicks);
-                    Thread.Sleep(6500);
-                }
-            };
-            stalled.watch = (time, surface, actor) =>
-            {
-                if (Volatile.Read(ref stalled.renderRecoveries) > 0) afterRecovery++;
-            };
-            stalled.Start();
-            bool ended = finished.WaitOne(24000);
-            stalled.Stop();
-            Check("desktop message loop stays alive through an injected idle render hang", ended && injected == 1 &&
-                stalled.uiTicks - ticksAtStall > 100 && stalled.failed == null);
-            Check("new frames resume from the fallback renderer after idle hang", stalled.renderRecoveries == 1 && afterRecovery > 2, afterRecovery);
-        }
-        model.Select("marmalade");
-
         // Real input, sent through Windows itself
-        long arrow = SystemPointer.Fingerprint(); seen.Clear(); o = new Overlay(model); o.watch = (t, s, f) => { lock (seen) seen.Add(f.anim.act); };
-        o.Start(); Thread.Sleep(1500); long dot = SystemPointer.Fingerprint(); Check("the arrow turns into a dot", dot != arrow);
+        long arrow = SystemPointer.Fingerprint(); seen.Clear(); o = new Overlay(model);
+        int liveFrames = 0;
+        o.observeForTest = f => { lock (seen) seen.Add(f.anim.act); };
+        o.watch = (t, s, f) => Interlocked.Increment(ref liveFrames);
+        o.Start();
+        Check("real desktop renderer produces its first frame", SpinWait.SpinUntil(() => Volatile.Read(ref liveFrames) > 0, 15000));
+        Thread.Sleep(300); long dot = SystemPointer.Fingerprint(); Check("the arrow turns into a dot", dot != arrow);
         void Send(int x, int y, int data, int flags) => Native.SendInput(1, new[] { new Native.MOUSEINPUT { dx = x, dy = y, data = data, flags = flags } }, System.Runtime.InteropServices.Marshal.SizeOf(typeof(Native.MOUSEINPUT)));
         void Move(double x, double y) => Send((int)(x * 65535), (int)(y * 65535), 0, 0x8001);
         bool Saw(Act a) { lock (seen) return seen.Contains(a); }
@@ -345,8 +313,48 @@ static class SelfTest
         Key(); Thread.Sleep(700); Check("and stays there", SystemPointer.Fingerprint() == dot);
         o.hearing = () => Hearing.elsewhere; Check("the permission screen gets the normal arrow", Soon(() => SystemPointer.Fingerprint() == arrow));
         o.hearing = () => Hearing.all; Check("and the dot returns after it", Soon(() => SystemPointer.Fingerprint() == dot));
-        o.Stop(); Check("gives the arrow back", SystemPointer.Fingerprint() == arrow); Check("no errors", o.failed == null, o.failed);
+        o.Stop(); Check("real desktop keeps publishing frames during input", liveFrames > 5, liveFrames); Check("gives the arrow back", SystemPointer.Fingerprint() == arrow); Check("no errors", o.failed == null, o.failed);
         File.WriteAllText(Path.Combine(dir, "screen.txt"), log.ToString()); return ok;
+    }
+
+    /// Separate regression with a bounded wait for *actual* recovery, including
+    /// on slow CI software devices. No fixed 13-second animation cutoff.
+    public static bool Freeze(string path)
+    {
+        var area = System.Windows.Forms.Screen.PrimaryScreen.Bounds;
+        double cx = area.Width / 2.0, cy = -area.Height / 2.0;
+        var model = new Model(); model.set.sounds = false;
+        model.Select(Style.Builtins.First(x => x.animal == Animal.hedgehog).id);
+        var stalled = new Overlay(model);
+        int injected = 0, ticksAtStall = 0, afterRecovery = 0;
+        bool tapped = false;
+        stalled.script = time =>
+        {
+            var m = At(cx, cy);
+            if (time > 0.4 && !tapped) { m.leftClicks = 1; tapped = true; }
+            return m;
+        };
+        stalled.renderDelayForTest = anim =>
+        {
+            if (tapped && anim.time > 1.4f && anim.act == Act.idle && Interlocked.CompareExchange(ref injected, 1, 0) == 0)
+            {
+                Volatile.Write(ref ticksAtStall, Volatile.Read(ref stalled.uiTicks));
+                Thread.Sleep(6500);
+            }
+        };
+        stalled.watch = (time, surface, actor) =>
+        {
+            if (Volatile.Read(ref stalled.renderRecoveries) > 0) Interlocked.Increment(ref afterRecovery);
+        };
+        stalled.Start();
+        bool reachedStall = SpinWait.SpinUntil(() => Volatile.Read(ref injected) == 1, 18000);
+        bool messagePump = reachedStall && SpinWait.SpinUntil(() =>
+            Volatile.Read(ref stalled.uiTicks) - Volatile.Read(ref ticksAtStall) > 100, 4000);
+        bool resumed = reachedStall && SpinWait.SpinUntil(() => Volatile.Read(ref afterRecovery) > 2, 20000);
+        stalled.Stop();
+        Check("desktop message loop stays alive through an injected idle render hang", reachedStall && messagePump && stalled.failed == null);
+        Check("new frames resume from the fallback renderer after idle hang", resumed && stalled.renderRecoveries == 1, afterRecovery);
+        File.WriteAllText(path, log.ToString()); return ok;
     }
 
     /// If a test gets stuck, writes down what every step was doing instead of just timing out.
