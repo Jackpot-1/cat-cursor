@@ -206,7 +206,7 @@ sealed class Animator
 
         switch (act) {
         case Act.leftPaw: case Act.rightPaw: case Act.bothPaws:
-            if (animal == Animal.godzilla || animal == Animal.vader) break;
+            if (animal == Animal.godzilla || animal == Animal.vader || animal == Animal.clam) break;
             bool both = act == Act.bothPaws; float hit = 0.07f;
             if (t < hit) {   // lift the paw
                 var up = new V3(25, 0, 32);

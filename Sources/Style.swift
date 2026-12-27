@@ -2,7 +2,7 @@ import AppKit
 import simd
 
 enum Animal: String, Codable, CaseIterable, Identifiable {
-    case cat, fox, bunny, bear, dog, picture, hedgehog, godzilla, vader
+    case cat, fox, bunny, bear, dog, picture, hedgehog, godzilla, vader, clam
     var id: String { rawValue }
     var label: String { L("animal.\(rawValue)") }
     var word: String {
@@ -16,6 +16,7 @@ enum Animal: String, Codable, CaseIterable, Identifiable {
         case .hedgehog: return "SQUEAK!"
         case .godzilla: return "ROAR!"
         case .vader: return "HEY!"
+        case .clam: return "POP!"
         }
     }
 }
@@ -85,6 +86,7 @@ struct Style: Codable, Identifiable, Equatable {
         Style(id: "hedgehog", name: "Hedgehog", animal: .hedgehog, fur: "E8C5A0", fur2: "765038", eye: "3B251C", pupil: "21150F", pupilSize: 0.9, eyeSize: 0.8, outline: "F8E9D7", inner: "C98F82", nose: true, chub: 1.25, head: 0.86, ears: 0.8, tail: 0.5, word: "SQUEAK!"),
         Style(id: "godzilla", name: "Godzilla", animal: .godzilla, fur: "35494A", fur2: "819C99", eye: "F5C86B", pupil: "101B20", pupilSize: 0.8, eyeSize: 0.8, outline: "DAF0EE", inner: "1C3035", accent: "55C8FF", accessoryColor: "59CCFF", word: "ROAR!"),
         Style(id: "vader", name: "Darth Vader", animal: .vader, fur: "171A21", fur2: "080B11", eye: "ADB9C4", pupil: "090A0E", outline: "E2E4ED", inner: "59636E", accent: "FF273E", accessoryColor: "FF273E", word: "HEY!"),
+        Style(id: "clam", name: "Clam", animal: .clam, fur: "D78B9D", fur2: "F7D6BF", eye: "3D2734", pupil: "2E202D", pupilSize: 0.9, eyeSize: 1.0, outline: "FFF3EC", inner: "B56E86", accent: "E6AFBB", word: "POP!"),
     ]
     /// What people read. A style is saved with its English words, and words somebody typed are never translated.
     var title: String { let b = Style.builtins.first { $0.id == id }; return b?.name == name ? L("style.\(id)") : name }

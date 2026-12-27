@@ -231,7 +231,7 @@ final class Animator {
 
         switch act {
         case .leftPaw, .rightPaw, .bothPaws:
-            if animal == .godzilla || animal == .vader { break } // dedicated upright rig poses the attack
+            if animal == .godzilla || animal == .vader || animal == .clam { break } // dedicated upright rig poses the attack
             let both = act == .bothPaws, hit: Float = 0.07
             if t < hit {                                   // lift the paw
                 let up = V3(25, 0, 32)

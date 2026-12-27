@@ -168,6 +168,35 @@ float4 shade(float2 at) {
             col = lerp(col,float3(.30,.33,.36)*(.65+.35*light),cover(bridge,fw));
         }
     }
+    else if (part == 24) {
+        // Mother-of-pearl inner surface, pigmented outer ribs and fine growth bands.
+        float insideShell = smoothstep(-.15,.45,dorsal);
+        float diffuse = max(0.0,dot(nrm,normalize(float3(-.35,.8,.65))));
+        float band = .5 + .5*cos(T*28.0);
+        float3 exterior = lerp(u.inner.rgb,u.fur.rgb,.56+.30*diffuse+.10*band);
+        float3 lining = lerp(u.fur2.rgb,float3(1,.94,.88),.17+.28*diffuse);
+        col = lerp(exterior,lining,insideShell);
+        col = lerp(col,u.fur.rgb,smoothstep(.88,1.0,T)*.45);
+    }
+    else if (part == 25) {
+        // Iridescent pearl, with tiny facial markings on its curved surface.
+        float light = max(0.0,dot(nrm,normalize(float3(-.45,.65,.85))));
+        float gleam = pow(light,18.0)*.62;
+        col = lerp(float3(.70,.62,.75),float3(1,.97,.90),.38+.53*light);
+        col += float3(gleam,gleam,gleam);
+        if (hh > 0 && f > 0) {
+            float fw = aa/u.headC.w;
+            float2 e = float2(abs(l)-.35,uu-.06);
+            float eyeOpen = max(.16,u.p1.w);
+            float eye = length(e/float2(.155*u.p2.w,.21*eyeOpen)) - 1;
+            if (int(u.p1.z) == 2) eye = max(abs(e.y)-.035,abs(e.x)-.13)/.13;
+            col = lerp(col,u.pupil.rgb,cover(eye*.15,fw));
+            if (int(u.p1.z) != 2 && eyeOpen > .35) col = lerp(col,float3(1,1,1),cover(length(e-float2(-.045,.075))-.045,fw));
+            float2 smile = float2(l,uu+.16);
+            float arc = max(abs(length(smile)-.16)-.022,smile.y);
+            col = lerp(col,u.inner.rgb,cover(arc,fw));
+        }
+    }
     if (part == 11 && u.p2.z < 5 && u.p3.w == 1) col = float3(.95, .75, .25) * lerp(.8, 1.05, clamp(nrm.y + .7, 0.0, 1.0));
 
     // Gently darker towards the ground, which gives light coats some volume

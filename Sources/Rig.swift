@@ -22,7 +22,7 @@ struct Uniforms {
     var p2 = SIMD4<Float>()         // mouth, spinner (-1 = none), nose, eye size
     var p3 = SIMD4<Float>()         // shadow alpha, pupil size, animal, unused
 }
-enum Part: Float { case body = 0, neck, head, foreleg, forelow, hindleg, hindlow, paw, ear, tail, acc, white, muzzle, quill, quillCoat, figure, panel, trim, energy, weapon, mouthInterior, helmet, chargedFin, mask }
+enum Part: Float { case body = 0, neck, head, foreleg, forelow, hindleg, hindlow, paw, ear, tail, acc, white, muzzle, quill, quillCoat, figure, panel, trim, energy, weapon, mouthInterior, helmet, chargedFin, mask, shell, pearl }
 
 struct RigFrame {
     var prims: [Prim] = []
@@ -41,7 +41,7 @@ func buildRig(_ pose: Pose, style s: Style, heading: Float, eyes: EyeMode, spinn
     var out = RigFrame()
     let ch = cos(heading), sh = sin(heading)
     let cx = cos(pose.rollX), sx = sin(pose.rollX), cy = cos(pose.rollY), sy = sin(pose.rollY)
-    let pivot: Float = 23
+    let pivot: Float = s.animal == .clam ? 17 : 23
     let rolling = abs(pose.rollX) > 0.01 || abs(pose.rollY) > 0.01
 
     func rot(_ v: V3) -> V3 {
@@ -65,6 +65,51 @@ func buildRig(_ pose: Pose, style s: Style, heading: Float, eyes: EyeMode, spinn
     func add(_ a: V3, _ ra: Float, _ b: V3, _ rb: Float, _ part: Part, k: Float, up: V3 = V3(0, 0, 1), t0: Float = 0, t1: Float = 1, side: Float = 0) {
         let wa = world(a), wb = world(b), pa = proj(wa), pb = proj(wb), ga = ground(wa), gb = ground(wb), u = viewDir(up)
         out.prims.append(Prim(a: SIMD4(pa, ra), b: SIMD4(pb, rb), sh: SIMD4(ga.x, ga.y, gb.x, gb.y), up: SIMD4(u, k), info: SIMD4(part.rawValue, t0, t1, side)))
+    }
+
+    // A scalloped bivalve: two fans of rounded ribs rotate around the same hinge.
+    if s.animal == .clam {
+        let age = attackAge
+        let snap: Float = age >= 0 ? smooth(age / 0.075) * (1 - smooth((age - 0.22) / 0.19)) : 0
+        let sleeping: Float = eyes == .closed ? 1 : 0
+        let shut = max(snap, max(pose.tuck, sleeping))
+        let hop: Float = max(0, max(pose.fl.z, pose.fr.z, pose.hl.z, pose.hr.z) - 5) * 0.36 * (1 - pose.tuck)
+        let opening: Float = (0.97 + 0.045 * sin(time * 2.5)) * (1 - shut) + 0.08
+        let hinge = V3(-13, 0, 10 + hop)
+        let breadth = max(0.65, min(1.5, s.chub))
+        let radial = max(0.7, min(1.4, s.head))
+        for upper in [false, true] {
+            let angle: Float = upper ? opening : -0.07
+            let axis = V3(cos(angle), 0, sin(angle))
+            let normal = V3(-sin(angle), 0, cos(angle))
+            let inward = upper ? -normal : normal
+            let root = hinge + normal * (upper ? 2.4 : -2.4)
+            for i in -5...5 {
+                let t = Float(i) / 5
+                let fan = t * 1.37
+                let forward = (28 + 3 * cos(fan)) * cos(fan) * radial
+                let sideways = 24 * sin(fan) * breadth
+                let tip = root + axis * forward + V3(0, sideways, 0)
+                let mid = root + (tip - root) * 0.55 - inward * 4.1
+                add(root + V3(0, sideways * 0.12, 0), 3.2, mid, 4.6, .shell, k: 3, up: inward, t0: 0, t1: 0.55)
+                add(mid, 4.6, tip, 3.7, .shell, k: 1.8, up: inward, t0: 0.55, t1: 1)
+            }
+        }
+        // The pearl sits inside the lower shell and disappears inside the closed valves.
+        let pearlR: Float = 7.3 * (1 - 0.30 * shut)
+        let pearlC = hinge + V3(16 - 8 * shut, 0, 7 - 3 * shut + sin(time * 3) * 0.22 * (1 - shut))
+        if shut < 0.90 { add(pearlC, pearlR, pearlC, pearlR, .pearl, k: 0) }
+        let hc = proj(world(pearlC)), furC = NSColorCache.rgba(s.fur)
+        out.u.headC = SIMD4(hc, pearlR); out.u.headF = SIMD4(viewDir(V3(1, 0, 0)), 0)
+        out.u.headL = SIMD4(viewDir(V3(0, 1, 0)), 0); out.u.headU = SIMD4(viewDir(V3(0, 0, 1)), 0)
+        out.u.fur = furC; out.u.fur2 = NSColorCache.rgba(s.fur2); out.u.eye = NSColorCache.rgba(s.eye); out.u.pupil = NSColorCache.rgba(s.pupil)
+        out.u.outline = NSColorCache.rgba(s.outline); out.u.inner = NSColorCache.rgba(s.inner); out.u.acc = NSColorCache.rgba(s.accessoryColor)
+        out.u.line = NSColorCache.rgba(s.inner)
+        out.u.p1 = SIMD4(0, 2.5 * s.outlineWidth, eyes.rawValue, pose.eyeOpen)
+        out.u.p2 = SIMD4(pose.mouth, spinner, 0, s.eyeSize); out.u.p3 = SIMD4(0.17 * shadow, s.pupilSize, Float(Animal.allCases.firstIndex(of: .clam)!), 0)
+        out.u.view.z = Float(out.prims.count); out.u.view.w = time
+        out.head = V2(hc.x, hc.y); out.paw = flat(hinge + V3(30, 0, 0)); out.earTop = flat(hinge + V3(10, 0, 32 * sin(opening)))
+        return out
     }
 
     // Upright, original miniature figures. Their paws are driven by the same spring poses.

@@ -19,7 +19,7 @@ struct Uniforms
     public V4 p2;       // mouth, spinner (-1 = none), nose, eye size
     public V4 p3;       // shadow alpha, pupil size, animal, unused
 }
-enum Part { body = 0, neck, head, foreleg, forelow, hindleg, hindlow, paw, ear, tail, acc, white, muzzle, quill, quillCoat, figure, panel, trim, energy, weapon, mouthInterior, helmet, chargedFin, mask }
+enum Part { body = 0, neck, head, foreleg, forelow, hindleg, hindlow, paw, ear, tail, acc, white, muzzle, quill, quillCoat, figure, panel, trim, energy, weapon, mouthInterior, helmet, chargedFin, mask, shell, pearl }
 
 sealed class RigFrame
 {
@@ -37,18 +37,17 @@ sealed class Rig
     public static V2 ProjectGround(float x, float y) => new V2(x, y * camS);
 
     readonly RigFrame o = new RigFrame();
-    readonly Pose pose; readonly float ch, sh, cx, sx, cy, sy; readonly bool rolling;
+    readonly float pivot; readonly Pose pose; readonly float ch, sh, cx, sx, cy, sy; readonly bool rolling;
     V3 F, L, U; float hs;
 
-    Rig(Pose p, float heading)
+    Rig(Pose p, float heading, bool clam = false)
     {
-        pose = p; ch = cos(heading); sh = sin(heading); cx = cos(p.rollX); sx = sin(p.rollX); cy = cos(p.rollY); sy = sin(p.rollY);
+        pivot = clam ? 17 : 23; pose = p; ch = cos(heading); sh = sin(heading); cx = cos(p.rollX); sx = sin(p.rollX); cy = cos(p.rollY); sy = sin(p.rollY);
         rolling = abs(p.rollX) > 0.01f || abs(p.rollY) > 0.01f;
     }
     V3 Rot(V3 v) { if (!rolling) return v; var a = new V3(v.x * cy + v.z * sy, v.y, -v.x * sy + v.z * cy); return new V3(a.x, a.y * cx - a.z * sx, a.y * sx + a.z * cx); }
     V3 World(V3 q)
     {
-        const float pivot = 23;
         q.z -= pivot; q = Rot(q); q.z += pivot;
         q.x *= 1 - pose.squash * 0.5f; q.y *= 1 - pose.squash * 0.5f; q.z = q.z * (1 + pose.squash) + pose.lift;
         return new V3(q.x * ch - q.y * sh, q.x * sh + q.y * ch, q.z);
@@ -75,7 +74,45 @@ sealed class Rig
 
     public static RigFrame Build(Pose pose, Style s, float heading, EyeMode eyes, float spinner, float time, float shadow = 1, float attackAge = -1) {
         if (s.animal == Animal.hedgehog) { pose.hip.z *= 0.82f; pose.chest.z *= 0.82f; pose.head.z *= 0.79f; }
-        return new Rig(pose, heading).Run(s, eyes, spinner, time, shadow, attackAge);
+        return new Rig(pose, heading, s.animal == Animal.clam).Run(s, eyes, spinner, time, shadow, attackAge);
+    }
+
+    // The two shell fans share a hinge; the existing spring poses provide bounce and roll.
+    RigFrame Clam(Style s, EyeMode eyes, float spinner, float time, float shadow, float attackAge)
+    {
+        float age = attackAge, snap = age >= 0 ? smooth(age / 0.075f) * (1 - smooth((age - 0.22f) / 0.19f)) : 0;
+        float sleeping = eyes == EyeMode.closed ? 1f : 0, shut = max(snap, max(pose.tuck, sleeping));
+        float hop = max(0, max(max(pose.fl.z, pose.fr.z), max(pose.hl.z, pose.hr.z)) - 5) * 0.36f * (1 - pose.tuck);
+        float opening = (0.97f + 0.045f * sin(time * 2.5f)) * (1 - shut) + 0.08f;
+        var hinge = new V3(-13, 0, 10 + hop);
+        float breadth = clamp(s.chub, 0.65f, 1.5f), radial = clamp(s.head, 0.7f, 1.4f);
+        foreach (bool upper in new[] { false, true })
+        {
+            float angle = upper ? opening : -0.07f;
+            var axis = new V3(cos(angle), 0, sin(angle)); var normal = new V3(-sin(angle), 0, cos(angle));
+            var inward = upper ? normal * -1 : normal; var root = hinge + normal * (upper ? 2.4f : -2.4f);
+            for (int i = -5; i <= 5; i++)
+            {
+                float t = i / 5f, fan = t * 1.37f, forward = (28 + 3 * cos(fan)) * cos(fan) * radial, sideways = 24 * sin(fan) * breadth;
+                var tip = root + axis * forward + new V3(0, sideways, 0);
+                var mid = root + (tip - root) * 0.55f - inward * 4.1f;
+                Add(root + new V3(0, sideways * 0.12f, 0), 3.2f, mid, 4.6f, Part.shell, 3, inward, 0, 0.55f);
+                Add(mid, 4.6f, tip, 3.7f, Part.shell, 1.8f, inward, 0.55f, 1);
+            }
+        }
+        float pearlR = 7.3f * (1 - 0.30f * shut);
+        var pearlC = hinge + new V3(16 - 8 * shut, 0, 7 - 3 * shut + sin(time * 3) * 0.22f * (1 - shut));
+        if (shut < 0.90f) Add(pearlC, pearlR, pearlC, pearlR, Part.pearl, 0);
+        var hc = Proj(World(pearlC));
+        o.u.headC = new V4(hc, pearlR); o.u.headF = new V4(ViewDir(new V3(1,0,0)), 0);
+        o.u.headL = new V4(ViewDir(new V3(0,1,0)), 0); o.u.headU = new V4(ViewDir(new V3(0,0,1)), 0);
+        o.u.fur = Style.Vec(s.fur); o.u.fur2 = Style.Vec(s.fur2); o.u.eye = Style.Vec(s.eye); o.u.pupil = Style.Vec(s.pupil);
+        o.u.outline = Style.Vec(s.outline); o.u.inner = Style.Vec(s.inner); o.u.acc = Style.Vec(s.accessoryColor); o.u.line = Style.Vec(s.inner);
+        o.u.p1 = new V4(0, 2.5f * s.outlineWidth, (int)eyes, pose.eyeOpen);
+        o.u.p2 = new V4(pose.mouth, spinner, 0, s.eyeSize); o.u.p3 = new V4(0.17f * shadow, s.pupilSize, (int)s.animal, 0);
+        o.u.view.z = o.prims.Count; o.u.view.w = time;
+        o.head = new V2(hc.x, hc.y); o.paw = Flat(hinge + new V3(30,0,0)); o.earTop = Flat(hinge + new V3(10,0,32*sin(opening)));
+        return o;
     }
 
     RigFrame Monster(Style s, EyeMode eyes, float spinner, float time, float shadow, float attackAge)
@@ -182,8 +219,9 @@ sealed class Rig
         return o;
     }
 
-    RigFrame Run(Style s, EyeMode eyes, float spinner, float time, float shadow)
+    RigFrame Run(Style s, EyeMode eyes, float spinner, float time, float shadow, float attackAge)
     {
+        if (s.animal == Animal.clam) return Clam(s, eyes, spinner, time, shadow, attackAge);
         if (s.animal == Animal.godzilla || s.animal == Animal.vader) return Monster(s, eyes, spinner, time, shadow, attackAge);
         // Torso
         var axis = (pose.chest - pose.hip).Unit;
