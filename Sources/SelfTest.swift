@@ -157,15 +157,26 @@ enum SelfTest {
             let a = Animator(); a.animal = s.animal; a.play(.leftPaw); a.held = true
             for _ in 0..<36 { a.step(1 / 60) }
             check("\(s.id) attack progresses with button held", a.t > 0.50 && !a.finished)
-            for age in [Float(-1), 0.2, 0.6, 1.18] {
+            for age in [Float(-1), 0, 0.2, 0.6, 1.18] {
                 for heading in [Float(-2.4), -1.57, 0, 1.57] {
                     let r = buildRig(a.pose, style: s, heading: heading, eyes: .open, spinner: -1, time: 0.6, attackAge: age)
                     let weapons = r.prims.filter { $0.info.x == Part.weapon.rawValue }
-                    let expected = s.animal == .vader || age == 0.6
+                    let expected = s.animal == .vader || (age >= 0 && age <= 0.76)
                     check("\(s.id) \(age) \(heading) weapon phase", weapons.count == (expected ? 1 : 0) && r.prims.count < 100 && weapons.allSatisfy { $0.a.z.isFinite && $0.b.z.isFinite })
                 }
             }
         }
+        f = fresh(); var hit = at(500, 500); hit.left = true; hit.leftClicks = 1; f.step(1 / 60, hit)
+        var scroll = at(500, 500); scroll.scroll = 0.15; f.step(1 / 60, scroll)
+        _ = run(0.65, f) { _, _ in at(500, 500) }
+        check("single scroll overrides a tap and completes a flip", f.anim.act == .roll && abs(f.anim.rollAngle) >= 2 * .pi)
+        if let vader = Style.builtins.first(where: { $0.animal == .vader }) {
+            let a = Animator()
+            let l = buildRig(a.pose, style: vader, heading: -1.57, eyes: .open, spinner: -1, time: 0.09, attackAge: 0.09, attackDirection: 1)
+            let r = buildRig(a.pose, style: vader, heading: -1.57, eyes: .open, spinner: -1, time: 0.09, attackAge: 0.09, attackDirection: -1)
+            check("Vader swipes in both directions", l.attackDir.x * r.attackDir.x < 0)
+        }
+        check("attack sound mapping", Sounds.name(.leftPaw, .vader) == "saber-left" && Sounds.name(.rightPaw, .vader) == "saber-right" && Sounds.name(.leftPaw, .godzilla) == "atomic-beam")
         // Heroes
         check("six heroes", Style.builtins.filter { $0.power != .none }.count == 6)
         let old = #"{"pattern":1,"name":"Old","accent":"E5B437","accessory":"collar","fluff":1,"outline":"FAFAF7","ears":1,"word":"MEOW!","head":1,"emoji":"🐸","pupil":"15181C","eye":"F2D24B","accessoryColor":"D8392F","animal":"cat","eyeSize":1,"outlineWidth":1,"fur2":"59626F","pupilSize":0.8,"inner":"C8A3A6","nose":true,"chub":1,"tail":1,"id":"OLD","fur":"8E97A3"}"#
@@ -248,3 +259,4 @@ enum SelfTest {
         if let i = unsafeBitCast(f, to: Fn.self)(.null, CGWindowListOption.optionIncludingWindow.rawValue, UInt32(id), CGWindowImageOption.boundsIgnoreFraming.rawValue)?.takeRetainedValue() { Still.png(i, path) }
     }
 }
+

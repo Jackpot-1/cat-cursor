@@ -98,6 +98,7 @@ final class Animator {
 
     var animal = Animal.cat
     private var isTap: Bool { act == .leftPaw || act == .rightPaw || act == .bothPaws }
+    var attackDirection: Float { act == .rightPaw ? -1 : 1 }
     var attackAge: Float { isTap || (act == .meow && animal == .godzilla) ? t : -1 }
     private var actionDuration: Float? {
         if attackAge >= 0 && animal == .godzilla { return 1.18 }
@@ -312,3 +313,4 @@ final class Animator {
         p.fl = V3(35, 6, 5); p.fr = V3(35, -6, 5); p.tailUp = 1.2; p.tailCurl = 0.1
     }
 }
+

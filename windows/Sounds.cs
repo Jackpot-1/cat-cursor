@@ -9,9 +9,12 @@ using System.Threading;
 /// Short sounds for what the cat does. The files are made by promo/sound.py and live inside the .exe.
 static class Sounds
 {
-    public static readonly string[] Names = new[] { "tap", "tap2", "roll", "purr", "fall" }.Concat(Enum.GetNames(typeof(Animal)).Where(a => a != "hedgehog" && a != "godzilla" && a != "vader" && a != "clam").Select(a => "voice-" + a)).ToArray();
+    public static readonly string[] Names = new[] { "tap", "tap2", "roll", "purr", "fall", "saber-left", "saber-right", "atomic-beam" }.Concat(Enum.GetNames(typeof(Animal)).Where(a => a != "hedgehog" && a != "godzilla" && a != "vader" && a != "clam").Select(a => "voice-" + a)).ToArray();
     static string Name(Act a, Animal n)
     {
+        bool tap = a == Act.leftPaw || a == Act.rightPaw || a == Act.bothPaws;
+        if (n == Animal.vader && tap) return a == Act.rightPaw ? "saber-right" : "saber-left";
+        if (n == Animal.godzilla && (tap || a == Act.meow)) return "atomic-beam";
         switch (a)
         {
             case Act.leftPaw: case Act.bothPaws: return "tap";
@@ -83,3 +86,4 @@ static class Sounds
     /// For the tests: the sounds that are missing or empty.
     public static string[] Broken() => Names.Where(n => { try { var w = Load(n); return w.samples.Length < 1000 || w.f.bits != 16; } catch (IOException) { return true; } }).ToArray();
 }
+

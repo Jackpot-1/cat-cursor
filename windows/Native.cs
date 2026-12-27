@@ -33,7 +33,7 @@ static class Native
     [DllImport("user32.dll")] public static extern IntPtr DispatchMessage(ref MSG m);
     [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
     [DllImport("user32.dll")] public static extern bool GetCursorInfo(ref CURSORINFO c);
-    [DllImport("user32.dll")] public static extern IntPtr LoadCursor(IntPtr inst, IntPtr name);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr LoadCursor(IntPtr inst, IntPtr name);
     [DllImport("user32.dll", SetLastError = true)] public static extern bool SetSystemCursor(IntPtr cursor, uint id);
     [DllImport("user32.dll")] public static extern IntPtr CreateIconIndirect(ref ICONINFO i);
     [DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr i);
@@ -47,6 +47,9 @@ static class Native
     [DllImport("user32.dll", SetLastError = true)] public static extern IntPtr SetWindowsHookEx(int id, MouseHook proc, IntPtr module, uint thread);
     [DllImport("user32.dll")] public static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr message, IntPtr data);
     [DllImport("user32.dll")] public static extern bool UnhookWindowsHookEx(IntPtr hook);
+    [UnmanagedFunctionPointer(CallingConvention.Winapi)] public delegate void WinEventHook(IntPtr hook, uint type, IntPtr hwnd, int obj, int child, uint thread, uint time);
+    [DllImport("user32.dll")] public static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr module, WinEventHook callback, uint process, uint thread, uint flags);
+    [DllImport("user32.dll")] public static extern bool UnhookWinEvent(IntPtr hook);
     [DllImport("user32.dll")] public static extern int GetMessage(out MSG m, IntPtr h, uint min, uint max);
     [DllImport("user32.dll", SetLastError = true)] public static extern bool PostThreadMessage(uint thread, uint message, IntPtr w, IntPtr l);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr GetModuleHandle(string name);
@@ -103,7 +106,7 @@ static class Reach
 /// Swaps Windows' arrow for a dot (or for nothing). Text, hand and resize pointers carry meaning, so those stay as they are.
 static class SystemPointer
 {
-    static readonly uint[] Ids = { 32512, 32650 };      // the arrow, and the arrow with a spinner
+    static readonly uint[] Ids = { 32512, 32650, 32514 }; // arrow, app-starting, wait
     public static readonly IntPtr Arrow = Native.LoadCursor(IntPtr.Zero, (IntPtr)32512), Starting = Native.LoadCursor(IntPtr.Zero, (IntPtr)32650), Wait = Native.LoadCursor(IntPtr.Zero, (IntPtr)32514);
     static readonly object gate = new object(); static bool changed;
 
@@ -129,10 +132,20 @@ static class SystemPointer
                     g.FillEllipse(System.Drawing.Brushes.White, m - r, m - r, 2 * r, 2 * r); float q = r - 1.5f * (float)scale;
                     using (var b = new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(64, 64, 64))) g.FillEllipse(b, m - q, m - q, 2 * q, 2 * q);
                 }
+            Native.GdiFlush();
             var pixels = new byte[n * n * 4]; Marshal.Copy(s.bits, pixels, 0, pixels.Length);
-            int row = (n + 15) / 16 * 2; var mask = new byte[row * n]; for (int i = 0; i < mask.Length; i++) mask[i] = 255;
-            var info = new Native.ICONINFO { x = n / 2, y = n / 2, mask = Native.CreateBitmap(n, n, 1, 1, mask), color = Native.CreateBitmap(n, n, 1, 32, pixels) };
-            var c = Native.CreateIconIndirect(ref info); Native.DeleteObject(info.mask); Native.DeleteObject(info.color); return c;
+            // Preserve the alpha channel in a DIB (CreateBitmap makes a device-dependent bitmap).
+            // The AND mask must also describe transparent pixels for non-alpha cursor paths.
+            int row = (n + 15) / 16 * 2; var mask = new byte[row * n];
+            for (int y = 0; y < n; y++) for (int x = 0; x < n; x++)
+                if (pixels[(y * n + x) * 4 + 3] == 0) mask[(n - 1 - y) * row + x / 8] |= (byte)(0x80 >> (x % 8));
+            var bi = new Native.BITMAPINFO { size = 40, w = n, h = -n, planes = 1, bpp = 32 };
+            var color = Native.CreateDIBSection(IntPtr.Zero, ref bi, 0, out var colorBits, IntPtr.Zero, 0);
+            if (color == IntPtr.Zero) return IntPtr.Zero;
+            Marshal.Copy(pixels, 0, colorBits, pixels.Length);
+            var info = new Native.ICONINFO { x = n / 2, y = n / 2, mask = Native.CreateBitmap(n, n, 1, 1, mask), color = color };
+            var c = info.mask == IntPtr.Zero ? IntPtr.Zero : Native.CreateIconIndirect(ref info);
+            if (info.mask != IntPtr.Zero) Native.DeleteObject(info.mask); Native.DeleteObject(color); return c;
         }
     }
     /// What the arrow looks like right now, as a number. For the tests.
@@ -175,3 +188,4 @@ static class SystemVolume
         catch (COMException) { all = null; return null; }
     }
 }
+
