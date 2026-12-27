@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -61,7 +62,12 @@ sealed class Studio : Window
     readonly PlaySwitch power; readonly Button bone, delete; readonly Button[] tabs = new Button[Tabs.Length]; readonly Border card; readonly Popup talk = new Popup { StaysOpen = false, AllowsTransparency = true, PopupAnimation = PopupAnimation.Fade, Placement = PlacementMode.Bottom }; DateTime hushed; readonly List<Button> looks = new List<Button>();
     static readonly string[,] Names = { { "edit.coat", "coat" }, { "edit.face", "pupilSize" }, { "edit.shape", "ears" }, { "edit.extras", "extras" }, { "edit.sticker", "edge" }, { "tab.cursor", "size" } }; static readonly int[] Tabs = { 0, 1, 2, 3, 4, 5 };
     readonly Dictionary<Act, Button> moves = new Dictionary<Act, Button>();
-    WriteableBitmap frame; Surface canvas; TimeSpan last; string shown = "", listed = "", form = ""; Button globe; readonly DispatcherTimer sign = new DispatcherTimer { Interval = TimeSpan.FromSeconds(0.3) }; readonly TextBlock turn; readonly List<Button> pills = new List<Button>(); readonly List<Action> words = new List<Action>();
+    WriteableBitmap frame; byte[] previewPixels; bool previewBusy, previewClosed;
+    readonly DispatcherTimer previewTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(34) };
+    readonly System.Diagnostics.Stopwatch previewClock = System.Diagnostics.Stopwatch.StartNew();
+    public int PreviewFrames { get; private set; }
+    public Exception PreviewError { get; private set; }
+    TimeSpan last; string shown = "", listed = "", form = ""; Button globe; readonly DispatcherTimer sign = new DispatcherTimer { Interval = TimeSpan.FromSeconds(0.3) }; readonly TextBlock turn; readonly List<Button> pills = new List<Button>(); readonly List<Action> words = new List<Action>();
 
     public Studio(Model m, int firstTab = 0)
     {
@@ -116,8 +122,9 @@ sealed class Studio : Window
         var all = new DockPanel(); DockPanel.SetDock(head, Dock.Top); DockPanel.SetDock(foot, Dock.Bottom); all.Children.Add(head); all.Children.Add(foot); all.Children.Add(mid); Content = all;
         sign.Tick += (o, e) => { sign.Stop(); Icon = Source(Still.AppIcon(model.Current, 128)); };       // the taskbar icon follows once things settle
         Speak(); Play(Act.idle); Tab(tab); Refresh();
-        model.Changed += Refresh; model.Toggled += Refresh; model.Spoke += Speak; CompositionTarget.Rendering += Tick;
-        Closed += (o, e) => { model.Changed -= Refresh; model.Toggled -= Refresh; model.Spoke -= Speak; CompositionTarget.Rendering -= Tick; sign.Stop(); talk.IsOpen = false; canvas?.Dispose(); model.Save(); };
+        model.Changed += Refresh; model.Toggled += Refresh; model.Spoke += Speak;
+        previewTimer.Tick += Tick; previewTimer.Start();
+        Closed += (o, e) => { previewClosed = true; previewTimer.Stop(); previewTimer.Tick -= Tick; model.Changed -= Refresh; model.Toggled -= Refresh; model.Spoke -= Speak; sign.Stop(); talk.IsOpen = false; model.Save(); };
     }
 
     static string L(string key, params string[] fill) => Lang.L(key, fill);
@@ -188,23 +195,57 @@ sealed class Studio : Window
     }
     void Tab(int i) { tab = i; form = ""; Fill(); panel.ScrollToTop(); }
 
-    void Tick(object o, EventArgs e)
+    async void Tick(object o, EventArgs e)
     {
-        var now = ((RenderingEventArgs)e).RenderingTime; if (now == last || WindowState == WindowState.Minimized) return;
+        // Only one frame may be outstanding. The dispatcher is never blocked waiting
+        // for Direct3D, even when the device is recovering or the preview is slow.
+        if (previewClosed || previewBusy || WindowState == WindowState.Minimized) return;
+        var now = previewClock.Elapsed;
         bool software = Renderer.Shared.Software;
-        // The studio is a preview, not the desktop overlay. Leave time for input and WPF
-        // layout, especially while WARP and the software compositor share the CPU.
         double interval = software ? 1.0 / 20 : 1.0 / 30;
         if (last != TimeSpan.Zero && (now - last).TotalSeconds < interval - 0.001) return;
+        previewTimer.Interval = TimeSpan.FromSeconds(interval);
         float dt = last == TimeSpan.Zero ? 1 / 30f : M.clamp((float)(now - last).TotalSeconds, 0.001f, 0.10f); last = now;
+        anim.animal = model.Current.animal;
         anim.gait = act == Act.run ? 2.7f : 1.5f; anim.step(dt);
         if (act.Duration() != null && anim.finished) Play(Act.idle);
+        var pose = anim.Snapshot(); var style = model.Current.Copy(); bool showBones = bones;
         double z = 436 / 240.0 * VisualTreeHelper.GetDpi(this).DpiScaleX;
-        if (software) z = Math.Min(z, 320 / 240.0); // smaller preview only; WPF still displays it at the same size
-        int w = (int)(240 * z), h = (int)(220 * z);
-        if (canvas == null || canvas.w != w) { canvas?.Dispose(); canvas = new Surface(w, h); frame = new WriteableBitmap(w, h, 96, 96, PixelFormats.Pbgra32, null); stage.Source = frame; }
-        Still.Live(canvas, anim, model.Current, (float)z, 0, 0, bones);
-        Native.GdiFlush(); frame.WritePixels(new Int32Rect(0, 0, w, h), canvas.bits, w * h * 4, w * 4);
+        if (software) z = Math.Min(z, 320 / 240.0);
+        int w = (int)(240 * z), h = (int)(220 * z), bytes = w * h * 4;
+        if (previewPixels == null || previewPixels.Length != bytes) previewPixels = new byte[bytes];
+        var pixels = previewPixels;
+        previewBusy = true;
+        try
+        {
+            await Task.Run(() =>
+            {
+                // A GDI surface is created and disposed on the same worker. Reuse
+                // the managed pixel buffer across frames, but never while the UI reads it.
+                using (var canvas = new Surface(w, h))
+                {
+                    Still.Live(canvas, pose, style, (float)z, 0, 0, showBones);
+                    Native.GdiFlush(); Marshal.Copy(canvas.bits, pixels, 0, bytes);
+                }
+            });
+            if (previewClosed) return;
+            if (frame == null || frame.PixelWidth != w || frame.PixelHeight != h)
+            {
+                frame = new WriteableBitmap(w, h, 96, 96, PixelFormats.Pbgra32, null); stage.Source = frame;
+            }
+            frame.WritePixels(new Int32Rect(0, 0, w, h), pixels, w * 4, 0);
+            PreviewFrames++;
+            PreviewError = null;
+        }
+        catch (Exception ex)
+        {
+            if (!previewClosed)
+            {
+                PreviewError = ex; previewTimer.Stop();
+                Program.RenderNote("Studio preview failed: " + ex);
+            }
+        }
+        finally { previewBusy = false; }
     }
 
     static readonly Dictionary<string, BitmapSource> thumbs = new Dictionary<string, BitmapSource>();

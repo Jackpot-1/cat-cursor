@@ -76,15 +76,15 @@ sealed class Surface : IDisposable
             else if (a < 255) for (int c = 0; c < 3; c++) if (p[c] > a) p[c] = (byte)a;
         }
     }
-    // Only recover a clearly corrupt frame: all four outer corners must be fully
-    // opaque black. Clear the connected black canvas, never ordinary dark body pixels
+    // Only recover a clearly corrupt frame: all four outer corners must be
+    // substantially opaque and near-black. Clear the connected black canvas, never ordinary dark body pixels
     // enclosed by the outline, and never touch normal soft shadows.
     unsafe void RemoveOpaqueBackdrop()
     {
         RecoveredOpaqueBackdrop = false;
         var p = (uint*)bits;
-        if (w < 12 || h < 12 || p[0] != 0xff000000u || p[w - 1] != 0xff000000u ||
-            p[(h - 1) * w] != 0xff000000u || p[w * h - 1] != 0xff000000u) return;
+        if (w < 12 || h < 12 || !BackdropPixel(p[0]) || !BackdropPixel(p[w - 1]) ||
+            !BackdropPixel(p[(h - 1) * w]) || !BackdropPixel(p[w * h - 1])) return;
         RecoveredOpaqueBackdrop = true;
         var queue = new Queue<int>();
         for (int x = 0; x < w; x++) { VisitBlack(p, queue, x); VisitBlack(p, queue, (h - 1) * w + x); }
@@ -97,15 +97,41 @@ sealed class Surface : IDisposable
         }
     }
 
+    static bool BackdropPixel(uint p) => (p >> 24) >= 128 &&
+        (p & 255) <= 12 && ((p >> 8) & 255) <= 12 && ((p >> 16) & 255) <= 12;
+
     static unsafe void VisitBlack(uint* p, Queue<int> queue, int i)
     {
-        if (p[i] != 0xff000000u) return;
+        if (!BackdropPixel(p[i])) return;
         p[i] = 0; queue.Enqueue(i);
+    }
+
+    // A separate opaque RGB DIB for Windows' color-key compositor. It must not
+    // share memory with the GPU or GDI+ image; the original premultiplied frame
+    // remains available for studio previews and tests.
+    public const int DesktopKey = 0x00ff00ff;
+    public const int DesktopAlphaCutoff = 128;
+    public unsafe void CopyDesktopKeyTo(Surface dest)
+    {
+        if (dest.w != w || dest.h != h) throw new ArgumentException("Desktop surface size");
+        Native.GdiFlush();
+        byte* src = (byte*)bits;
+        uint* dst = (uint*)dest.bits;
+        for (int i = 0; i < w * h; i++, src += 4)
+        {
+            int a = src[3];
+            if (a < DesktopAlphaCutoff) { dst[i] = 0x00ff00ffu; continue; }
+            uint rgb = (uint)(Math.Min(255, (src[0] * 255 + a / 2) / a) |
+                (Math.Min(255, (src[1] * 255 + a / 2) / a) << 8) |
+                (Math.Min(255, (src[2] * 255 + a / 2) / a) << 16));
+            // A real magenta detail must never become a transparent hole.
+            dst[i] = rgb == DesktopKey ? 0x00fe00ffu : rgb;
+        }
     }
 
     // Generate RGNDATA from visible alpha. Its scanline rectangles are sorted by
     // row, then column. Windows owns the region after successful SetWindowRgn.
-    public unsafe int[] VisibleRegion()
+    public unsafe int[] VisibleRegion(int cutoff = 1)
     {
         var d = new List<int>(8 + 8 * h) { 32, 1, 0, 0, w, h, 0, 0 };
         byte* p = (byte*)bits;
@@ -114,9 +140,9 @@ sealed class Surface : IDisposable
             int x = 0;
             while (x < w)
             {
-                while (x < w && p[(y * w + x) * 4 + 3] == 0) x++;
+                while (x < w && p[(y * w + x) * 4 + 3] < cutoff) x++;
                 int left = x;
-                while (x < w && p[(y * w + x) * 4 + 3] != 0) x++;
+                while (x < w && p[(y * w + x) * 4 + 3] >= cutoff) x++;
                 if (left == x) continue;
                 d.Add(left); d.Add(y); d.Add(x); d.Add(y + 1);
                 d[4] = Math.Min(d[4], left); d[5] = Math.Min(d[5], y);

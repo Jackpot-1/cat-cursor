@@ -167,6 +167,22 @@ static class SelfTest
             canvas.PrepareForPresentation();
             Check("normal transparency is not treated as corrupt", !canvas.RecoveredOpaqueBackdrop && canvas.bmp.GetPixel(6, 6).A == 255);
         }
+        using (var canvas = new Surface(40, 40))
+        using (var rgb = new Surface(40, 40))
+        {
+            canvas.Clear();
+            canvas.DrawEffects(g => { g.Clear(Color.FromArgb(230, 6, 8, 10)); g.FillRectangle(Brushes.White, 10, 10, 20, 20); g.FillRectangle(Brushes.Black, 14, 14, 8, 8); g.FillRectangle(Brushes.Magenta, 24, 24, 4, 4); });
+            canvas.PrepareForPresentation();
+            canvas.CopyDesktopKeyTo(rgb);
+            int Pixel(Surface a, int x, int y) => System.Runtime.InteropServices.Marshal.ReadInt32(a.bits, (y * a.w + x) * 4) & 0x00ffffff;
+            Check("near-black backdrop is removed without deleting black or magenta character pixels",
+                canvas.RecoveredOpaqueBackdrop && Pixel(rgb, 0, 0) == Surface.DesktopKey &&
+                Pixel(rgb, 16, 16) == 0 && Pixel(rgb, 25, 25) != Surface.DesktopKey);
+            canvas.Clear();
+            canvas.DrawEffects(g => { using (var b = new SolidBrush(Color.FromArgb(64, 255, 255, 255))) g.FillRectangle(b, 5, 5, 8, 8); });
+            canvas.PrepareForPresentation(); canvas.CopyDesktopKeyTo(rgb);
+            Check("desktop RGB key excludes low-alpha pixels without changing source", Pixel(rgb, 6, 6) == Surface.DesktopKey && canvas.bmp.GetPixel(6, 6).A == 64);
+        }
         var recoveryStyle = Style.Builtins.First(x => x.animal == Animal.hedgehog);
         var recoveryAnim = new Animator { animal = recoveryStyle.animal };
         var recoveryRig = Rig.Build(recoveryAnim.pose, recoveryStyle, -2.35f, EyeMode.open, -1, 0);
@@ -219,25 +235,35 @@ static class SelfTest
         Check("the cat runs on screen", o.failed == null && frames > 50, $"{frames} frames in {secs:0.0} s, software drawing: {Renderer.Shared.Software} {o.failed}");
         foreach (var a in new[] { Act.run, Act.leftPaw, Act.roll, Act.meow, Act.fall }) Check("shows " + a, seen.Contains(a));
 
-        // Exercise the physical desktop region with the exact idle yarn pose from the reported bug.
+        // Exercise the same HWND through the reported quiet poses, not just one
+        // static frame. Check both the actual compositor mode and its physical region.
         using (var layer = new Layer(false))
         {
             var pet = Style.Builtins.First(x => x.animal == Animal.hedgehog);
             var idle = new Animator { animal = pet.animal, heading = -2.35f, toys = Plaything.yarn };
-            idle.play(Act.play); idle.seek(1.5f);
-            var surface = layer.Canvas(240, 220); Still.Live(surface, idle, pet, 1);
-            layer.Present((int)cx - 120, (int)-cy - 110, 1); layer.Show(true);
-            var region = Native.CreateRectRgn(0, 0, 0, 0);
-            try
+            bool exact = true, keyed = true;
+            foreach (var (act, age) in new[] { (Act.idle, 0.5f), (Act.sit, 2.4f), (Act.play, 1.5f), (Act.sleep, 4f), (Act.wake, 0.4f), (Act.sit, 1.5f) })
             {
-                int type = Native.GetWindowRgn(layer.Handle, region);
-                bool exact = type >= 2;
-                for (int y = 0; y < 220; y += 4) for (int x = 0; x < 240; x += 4)
-                    exact &= Native.PtInRegion(region, x, y) == (surface.bmp.GetPixel(x, y).A != 0);
-                Check("idle yarn desktop window clips every transparent sample", exact);
-                Shot(Path.Combine(dir, "idle-yarn-region.png"));
+                idle.play(act); idle.seek(age);
+                var surface = layer.Canvas(240, 220); Still.Live(surface, idle, pet, 1);
+                int x0 = (int)cx - 120, y0 = (int)-cy - 110;
+                layer.Present(x0, y0, 1); layer.Show(true);
+                if (act == Act.sleep) { layer.Present(x0, y0, 0); layer.Present(x0, y0, 1); }
+                keyed &= Native.GetLayeredWindowAttributes(layer.Handle, out int key, out byte opacity, out uint flags) &&
+                    key == Surface.DesktopKey && opacity == 255 && (flags & 3) == 3;
+                var region = Native.CreateRectRgn(0, 0, 0, 0);
+                try
+                {
+                    int type = Native.GetWindowRgn(layer.Handle, region);
+                    exact &= type >= 2 && !Native.PtInRegion(region, 0, 0);
+                    for (int y = 0; y < 220; y += 4) for (int x = 0; x < 240; x += 4)
+                        exact &= Native.PtInRegion(region, x, y) == (surface.bmp.GetPixel(x, y).A >= Surface.DesktopAlphaCutoff);
+                }
+                finally { Native.DeleteObject(region); }
             }
-            finally { Native.DeleteObject(region); }
+            Check("hedgehog idle, sit, play, sleep and wake use desktop color key", keyed);
+            Check("hedgehog quiet pose changes always clip the transparent background", exact);
+            Shot(Path.Combine(dir, "idle-yarn-region.png"));
         }
 
         // Real input, sent through Windows itself
@@ -292,12 +318,21 @@ static class SelfTest
 
     public static bool StudioTest(string dir)
     {
-        Directory.CreateDirectory(dir); Watch(Path.Combine(dir, "studio.txt"), 240);
+        Directory.CreateDirectory(dir); step = "creating studio"; Watch(Path.Combine(dir, "studio.txt"), 180);
         var app = new System.Windows.Application { ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown }; var model = new Model(); model.set.sounds = false; model.Select("tuxedo");
         var s = new Studio(model); s.Show(); Exception bad = null; app.DispatcherUnhandledException += (o, e) => { bad = e.Exception; e.Handled = true; };
-        void Wait(double secs) { var f = new DispatcherFrame(); var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(secs) }; t.Tick += (o, e) => { t.Stop(); f.Continue = false; }; t.Start(); Dispatcher.PushFrame(f); }
-        Wait(1.5); s.Snap(Path.Combine(dir, "studio-style.png")); Shot(Path.Combine(dir, "studio-screen.png")); int steps = 0;
-        foreach (var now in s.ClickEverything()) { step = now; Wait(0.06); steps++; if (now == "cursor tab") { Wait(0.4); s.Snap(Path.Combine(dir, "studio-cursor.png")); } if (now == "style Emoji") { Wait(0.4); s.Snap(Path.Combine(dir, "studio-emoji.png")); } if (bad != null) { Check(now, false, bad); break; } }
+        void Wait(double secs) { var f = new DispatcherFrame(); var t = new DispatcherTimer(DispatcherPriority.Normal) { Interval = TimeSpan.FromSeconds(secs) }; t.Tick += (o, e) => { t.Stop(); f.Continue = false; }; t.Start(); Dispatcher.PushFrame(f); }
+        step = "first live preview frame";
+        var startup = System.Diagnostics.Stopwatch.StartNew();
+        while (s.PreviewFrames == 0 && s.PreviewError == null && bad == null && startup.Elapsed.TotalSeconds < 20) Wait(0.1);
+        Check("studio presents a live frame within 20 seconds", s.PreviewFrames > 0 && s.PreviewError == null && bad == null, s.PreviewError ?? bad);
+        if (s.PreviewFrames == 0 || s.PreviewError != null || bad != null)
+        {
+            File.WriteAllText(Path.Combine(dir, "studio.txt"), log.ToString());
+            s.Close(); return false;
+        }
+        step = "initial screenshots"; s.Snap(Path.Combine(dir, "studio-style.png")); Shot(Path.Combine(dir, "studio-screen.png")); int steps = 0;
+        foreach (var now in s.ClickEverything()) { step = now; Wait(0.06); steps++; if (now == "cursor tab") { Wait(0.4); s.Snap(Path.Combine(dir, "studio-cursor.png")); } if (now == "style Emoji") { Wait(0.4); s.Snap(Path.Combine(dir, "studio-emoji.png")); } if (bad != null || s.PreviewError != null) { bad = bad ?? s.PreviewError; Check(now, false, bad); break; } }
         Check("every button works", bad == null, steps + " presses");
         if (bad != null)
         {
@@ -317,11 +352,11 @@ static class SelfTest
             s.Dress("yarn"); model.Select("frog"); s.OpenTab(0); Wait(0.2); s.Snap(Path.Combine(dir, l.id + "-emoji.png"));
             foreach (var id in new[] { "midnight", "bunny" }) using (var i = Still.Image(Style.Builtins.First(x => x.id == id), Act.meow, 0.5f)) i.Save(Path.Combine(dir, l.id + "-says-" + id + ".png"), ImageFormat.Png);
         }
-        Check("switches languages while open", bad == null && model.custom.Count == 0, bad); step = "language menu"; var menu = s.Languages(); Check("the picker lists every language", Studio.Count(menu, "language") == Lang.All.Count + 1, Studio.Count(menu, "language")); s.OpenLanguages(true); Wait(0.3); Check("the picker opens", s.LanguagesOpen); Shot(Path.Combine(dir, "picker-screen.png")); s.OpenLanguages(false); Wait(0.3); Check("the picker closes", !s.LanguagesOpen && bad == null, bad); model.Speak("en");
+        bad = bad ?? s.PreviewError; Check("switches languages while open", bad == null && model.custom.Count == 0, bad); step = "language menu"; var menu = s.Languages(); Check("the picker lists every language", Studio.Count(menu, "language") == Lang.All.Count + 1, Studio.Count(menu, "language")); s.OpenLanguages(true); Wait(0.3); Check("the picker opens", s.LanguagesOpen); Shot(Path.Combine(dir, "picker-screen.png")); s.OpenLanguages(false); Wait(0.3); Check("the picker closes", !s.LanguagesOpen && bad == null, bad); model.Speak("en");
         step = "own styles"; model.Select("fox"); model.Edit(x => x.fur = "3366FF"); model.Add(Style.Surprise()); Wait(0.6); s.Snap(Path.Combine(dir, "studio-own.png"));
         foreach (bool red in new[] { true, false }) { Model.Red = red; Still.AppIcon(Style.Builtins[1], 256).Save(Path.Combine(dir, red ? "icon-yarn.png" : "icon-parts.png")); }
         step = "every setting"; int pressed = 0; foreach (var look in new[] { "parts", "yarn" }) { s.Dress(look); for (int i = 0; i < 6; i++) { pressed += s.ClickForm(i); Wait(0.05); } } Check("every setting moves", pressed > 100 && bad == null, pressed + " " + bad); Check("the design is remembered", model.set.look == "yarn"); s.Snap(Path.Combine(dir, "studio-after.png")); Check("own styles appear", model.custom.Count == 2 && bad == null, bad);
-        step = "closing"; s.Close(); Wait(0.2); Check("closes", bad == null, bad); File.WriteAllText(Path.Combine(dir, "studio.txt"), log.ToString()); return ok;
+        step = "closing"; bad = bad ?? s.PreviewError; Check("studio continued presenting frames", s.PreviewFrames > 1, s.PreviewFrames); s.Close(); Wait(0.2); Check("closes", bad == null, bad); File.WriteAllText(Path.Combine(dir, "studio.txt"), log.ToString()); return ok;
     }
 }
 
