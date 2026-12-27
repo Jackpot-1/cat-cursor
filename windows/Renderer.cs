@@ -13,6 +13,7 @@ sealed class Surface : IDisposable
     public readonly int w, h; public readonly IntPtr bits, dc; public readonly Bitmap bmp;
     readonly IntPtr dib, old;
     Bitmap effectLayer;
+    public bool RecoveredOpaqueBackdrop { get; private set; }
     public Surface(int w, int h)
     {
         this.w = w; this.h = h; dc = Native.CreateCompatibleDC(IntPtr.Zero);
@@ -66,6 +67,7 @@ sealed class Surface : IDisposable
     public unsafe void PrepareForPresentation()
     {
         Native.GdiFlush();
+        RemoveOpaqueBackdrop();
         byte* p = (byte*)bits;
         for (int i = 0; i < w * h; i++, p += 4)
         {
@@ -73,6 +75,57 @@ sealed class Surface : IDisposable
             if (a == 0) { *(uint*)p = 0; }
             else if (a < 255) for (int c = 0; c < 3; c++) if (p[c] > a) p[c] = (byte)a;
         }
+    }
+    // Only recover a clearly corrupt frame: all four outer corners must be fully
+    // opaque black. Clear the connected black canvas, never ordinary dark body pixels
+    // enclosed by the outline, and never touch normal soft shadows.
+    unsafe void RemoveOpaqueBackdrop()
+    {
+        RecoveredOpaqueBackdrop = false;
+        var p = (uint*)bits;
+        if (w < 12 || h < 12 || p[0] != 0xff000000u || p[w - 1] != 0xff000000u ||
+            p[(h - 1) * w] != 0xff000000u || p[w * h - 1] != 0xff000000u) return;
+        RecoveredOpaqueBackdrop = true;
+        var queue = new Queue<int>();
+        for (int x = 0; x < w; x++) { VisitBlack(p, queue, x); VisitBlack(p, queue, (h - 1) * w + x); }
+        for (int y = 1; y < h - 1; y++) { VisitBlack(p, queue, y * w); VisitBlack(p, queue, y * w + w - 1); }
+        while (queue.Count > 0)
+        {
+            int i = queue.Dequeue(), x = i % w;
+            if (x > 0) VisitBlack(p, queue, i - 1); if (x < w - 1) VisitBlack(p, queue, i + 1);
+            if (i >= w) VisitBlack(p, queue, i - w); if (i < (h - 1) * w) VisitBlack(p, queue, i + w);
+        }
+    }
+
+    static unsafe void VisitBlack(uint* p, Queue<int> queue, int i)
+    {
+        if (p[i] != 0xff000000u) return;
+        p[i] = 0; queue.Enqueue(i);
+    }
+
+    // Generate RGNDATA from visible alpha. Its scanline rectangles are sorted by
+    // row, then column. Windows owns the region after successful SetWindowRgn.
+    public unsafe int[] VisibleRegion()
+    {
+        var d = new List<int>(8 + 8 * h) { 32, 1, 0, 0, w, h, 0, 0 };
+        byte* p = (byte*)bits;
+        for (int y = 0; y < h; y++)
+        {
+            int x = 0;
+            while (x < w)
+            {
+                while (x < w && p[(y * w + x) * 4 + 3] == 0) x++;
+                int left = x;
+                while (x < w && p[(y * w + x) * 4 + 3] != 0) x++;
+                if (left == x) continue;
+                d.Add(left); d.Add(y); d.Add(x); d.Add(y + 1);
+                d[4] = Math.Min(d[4], left); d[5] = Math.Min(d[5], y);
+                d[6] = Math.Max(d[6], x); d[7] = y + 1;
+            }
+        }
+        d[2] = (d.Count - 8) / 4; d[3] = (d.Count - 8) * 4;
+        if (d[2] == 0) d[4] = d[5] = d[6] = d[7] = 0;
+        return d.ToArray();
     }
     public void Dispose() { effectLayer?.Dispose(); bmp.Dispose(); Native.SelectObject(dc, old); Native.DeleteObject(dib); Native.DeleteDC(dc); }
 }
