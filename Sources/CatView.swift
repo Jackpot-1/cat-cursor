@@ -3,7 +3,7 @@ import QuartzCore
 
 private final class FXLayer: CALayer {
     var paint: ((CGContext) -> Void)?
-    override func draw(in c: CGContext) { c.scaleBy(x: bounds.width / CGFloat(canvasW), y: bounds.height / CGFloat(canvasH)); paint?(c) }
+    override func draw(in c: CGContext) { c.clear(bounds); c.scaleBy(x: bounds.width / CGFloat(canvasW), y: bounds.height / CGFloat(canvasH)); paint?(c) }
 }
 
 /// Draws one live character. Used by the cursor overlay and by the big preview.
@@ -14,6 +14,8 @@ final class CatView: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
+        layer?.isOpaque = false; layer?.backgroundColor = NSColor.clear.cgColor
+        fx.isOpaque = false; fx.backgroundColor = NSColor.clear.cgColor; fx.isHidden = true
         metal.device = Renderer.shared.device; metal.pixelFormat = .bgra8Unorm; metal.isOpaque = false; metal.framebufferOnly = true
         metal.maximumDrawableCount = 3; metal.allowsNextDrawableTimeout = true
         metal.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
@@ -40,6 +42,7 @@ final class CatView: NSView {
         metal.isHidden = pic; sticker.isHidden = !pic; stickerShadow.isHidden = !pic
         if pic { drawSticker(a, s) } else { Renderer.shared.draw(f, in: metal) }
         let want = Effects.active(a, s) || (bones && !pic)
+        fx.isHidden = !want
         if want { fx.paint = { Effects.draw($0, a, f, s, bones: bones && !pic) }; fx.setNeedsDisplay(); fx.displayIfNeeded() }
         else if fxShown { fx.paint = nil; fx.setNeedsDisplay(); fx.displayIfNeeded() }
         fx.zPosition = a.act == .play && sin(a.heading) > 0.1 ? -1 : 1      // a toy on the far side goes behind the cat
@@ -74,4 +77,5 @@ final class CatView: NSView {
         sticker.transform = CATransform3DScale(CATransform3DMakeRotation(rot, 0, 0, 1), sx, sy, 1)
     }
 }
+
 

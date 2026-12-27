@@ -18,7 +18,7 @@ static class Still
         var f = Rig.Build(a.pose, s, a.heading + a.spin, a.eyes, a.act == Act.loading ? M.frac(a.time * 1.1f) : -1, a.time, attackAge: a.AttackAge, attackDirection: a.AttackDirection);
         if (pic) to.Clear(); else Renderer.Shared.Draw(f, to, scale, ox, oy);
         if (!pic && !bones && !Effects.Active(a, s)) return;
-        using (var g = Graphics.FromImage(to.bmp)) { Effects.Setup(g, to.h, scale, ox, oy); if (pic) Sticker.Draw(g, a, s); Effects.Draw(g, a, f, s, bones && !pic); }
+        to.DrawEffects(g => { Effects.Setup(g, to.h, scale, ox, oy); if (pic) Sticker.Draw(g, a, s); Effects.Draw(g, a, f, s, bones && !pic); });
     }
 
     public static Bitmap Image(Style s, Act act = Act.idle, float t = 0, float heading = -2.3f, float scale = 2, RectangleF? crop = null, float shadow = 1, bool bones = false, Func<Pose, Pose> tweak = null)
@@ -31,13 +31,13 @@ static class Still
             if (s.animal == Animal.picture)
             {
                 to.Clear();
-                using (var g = Graphics.FromImage(to.bmp)) { Effects.Setup(g, h, scale, r.X, r.Y); Sticker.Put(g, s, 60, 46, 120, 120); }
+                to.DrawEffects(g => { Effects.Setup(g, h, scale, r.X, r.Y); Sticker.Put(g, s, 60, 46, 120, 120); });
             }
             else
             {
                 var f = Rig.Build(tweak == null ? a.pose : tweak(a.pose), s, heading + a.spin, a.eyes, act == Act.loading ? M.frac(t) : -1, t, shadow, a.AttackAge, a.AttackDirection);
                 Renderer.Shared.Draw(f, to, scale, r.X, r.Y);
-                using (var g = Graphics.FromImage(to.bmp)) { Effects.Setup(g, h, scale, r.X, r.Y); Effects.Draw(g, a, f, s, bones); }
+                to.DrawEffects(g => { Effects.Setup(g, h, scale, r.X, r.Y); Effects.Draw(g, a, f, s, bones); });
             }
             return new Bitmap(to.bmp);      // a copy that owns its memory
         }
@@ -233,4 +233,5 @@ static unsafe class ColorText
         finally { foreach (var x in new[] { brush, fmt, rt, dw, d2 }) if (x != IntPtr.Zero) System.Runtime.InteropServices.Marshal.Release(x); }
     }
 }
+
 

@@ -7,11 +7,12 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 
-/// A picture in memory that both the GPU copy and GDI+ can write to. Premultiplied, top row first.
+/// A premultiplied top-down DIB for the GPU readback and Windows layered-window presentation.
 sealed class Surface : IDisposable
 {
     public readonly int w, h; public readonly IntPtr bits, dc; public readonly Bitmap bmp;
     readonly IntPtr dib, old;
+    Bitmap effectLayer;
     public Surface(int w, int h)
     {
         this.w = w; this.h = h; dc = Native.CreateCompatibleDC(IntPtr.Zero);
@@ -20,8 +21,60 @@ sealed class Surface : IDisposable
         if (dib == IntPtr.Zero) throw new InvalidOperationException("Windows could not make a picture of " + w + " x " + h);
         old = Native.SelectObject(dc, dib); bmp = new Bitmap(w, h, w * 4, PixelFormat.Format32bppPArgb, bits);
     }
-    public unsafe void Clear() { var p = (uint*)bits; for (int i = 0; i < w * h; i++) p[i] = 0; }
-    public void Dispose() { bmp.Dispose(); Native.SelectObject(dc, old); Native.DeleteObject(dib); Native.DeleteDC(dc); }
+    public unsafe void Clear() { Native.GdiFlush(); var p = (uint*)bits; for (int i = 0; i < w * h; i++) p[i] = 0; }
+
+    // GDI+ must never draw directly over the D3D readback DIB. Some driver/GDI paths
+    // treat its untouched pixels as opaque black when a toy, text or clip is drawn.
+    // Draw to an independent, explicitly cleared PArgb bitmap, then composite in software.
+    public unsafe void DrawEffects(Action<Graphics> draw)
+    {
+        if (effectLayer == null) effectLayer = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+        using (var g = Graphics.FromImage(effectLayer))
+        {
+            g.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
+            g.Clear(Color.FromArgb(0, 0, 0, 0));
+            g.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceOver;
+            draw(g);
+            g.Flush(System.Drawing.Drawing2D.FlushIntention.Sync);
+        }
+        var data = effectLayer.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
+        try
+        {
+            Native.GdiFlush();
+            for (int y = 0; y < h; y++)
+            {
+                byte* src = (byte*)data.Scan0 + y * data.Stride;
+                byte* dst = (byte*)bits + y * w * 4;
+                for (int x = 0; x < w; x++, src += 4, dst += 4)
+                {
+                    int a = src[3];
+                    if (a == 0) continue; // untouched effect pixels cannot change the underlying alpha
+                    if (a == 255) { *(uint*)dst = *(uint*)src; continue; }
+                    int inv = 255 - a;
+                    int outA = a + (dst[3] * inv + 127) / 255;
+                    for (int c = 0; c < 3; c++)
+                        dst[c] = (byte)Math.Min(outA, Math.Min(a, src[c]) + (dst[c] * inv + 127) / 255);
+                    dst[3] = (byte)outA;
+                }
+            }
+        }
+        finally { effectLayer.UnlockBits(data); }
+    }
+
+    // ULW_ALPHA consumes premultiplied BGRA, so zero-alpha pixels must also have zero RGB.
+    // This also catches malformed pixels from a graphics driver without flattening the scene.
+    public unsafe void PrepareForPresentation()
+    {
+        Native.GdiFlush();
+        byte* p = (byte*)bits;
+        for (int i = 0; i < w * h; i++, p += 4)
+        {
+            int a = p[3];
+            if (a == 0) { *(uint*)p = 0; }
+            else if (a < 255) for (int c = 0; c < 3; c++) if (p[c] > a) p[c] = (byte)a;
+        }
+    }
+    public void Dispose() { effectLayer?.Dispose(); bmp.Dispose(); Native.SelectObject(dc, old); Native.DeleteObject(dib); Native.DeleteDC(dc); }
 }
 
 /// Draws the cat with Direct3D 11, which every Windows 10 and 11 has. Without a graphics card it falls back to the processor.
@@ -131,8 +184,10 @@ sealed unsafe class Renderer
         ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, IntPtr, void>)Fn(ctx, 47))(ctx, t.staging, t.tex);
         Mapped m;
         if (((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, uint, int, uint, Mapped*, int>)Fn(ctx, 14))(ctx, t.staging, 0, 1, 0, &m) < 0) return false;
+        Native.GdiFlush();
         for (int y = 0; y < to.h; y++) System.Buffer.MemoryCopy((byte*)m.data + y * m.row, (byte*)to.bits + y * to.w * 4, to.w * 4, to.w * 4);
         ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, uint, void>)Fn(ctx, 15))(ctx, t.staging, 0);
         return true;
     }
 }
+

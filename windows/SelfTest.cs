@@ -115,6 +115,41 @@ static class SelfTest
         var leftBlade = Rig.Build(va.pose, vader, -1.57f, EyeMode.open, -1, 0.09f, attackAge: 0.09f, attackDirection: 1);
         var rightBlade = Rig.Build(va.pose, vader, -1.57f, EyeMode.open, -1, 0.09f, attackAge: 0.09f, attackDirection: -1);
         Check("Vader swipes in both directions", leftBlade.attackDir.x * rightBlade.attackDir.x < 0);
+        // A toy uses GDI+ clipping; historically that could blacken the whole layered window.
+        // Test the very same live frame buffer through toy, sleep and idle transitions.
+        using (var canvas = new Surface(240, 220))
+        {
+            bool clean = true, visible = true;
+            foreach (var pet in new[] { hedgehog, vader, Style.Builtins.First(x => x.animal == Animal.cat) })
+            {
+                var idleAnim = new Animator { animal = pet.animal, heading = -2.35f, toys = Plaything.yarn };
+                foreach (var act in new[] { Act.idle, Act.play, Act.sleep, Act.idle, Act.leftPaw, Act.play })
+                {
+                    idleAnim.play(act, true);
+                    foreach (float age in new[] { 0.25f, 1.5f, 3.2f })
+                    {
+                        idleAnim.seek(age);
+                        Still.Live(canvas, idleAnim, pet, 1);
+                        canvas.PrepareForPresentation();
+                        clean &= canvas.bmp.GetPixel(0, 0).A == 0 && canvas.bmp.GetPixel(239, 0).A == 0 &&
+                                 canvas.bmp.GetPixel(0, 219).A == 0 && canvas.bmp.GetPixel(239, 219).A == 0;
+                        // A wide unobstructed outer strip must remain transparent, not a dark rectangle.
+                        for (int x = 0; x < 240; x += 4) clean &= canvas.bmp.GetPixel(x, 0).A == 0;
+                        int count = 0;
+                        for (int y = 0; y < 220; y += 10) for (int x = 0; x < 240; x += 10)
+                            if (canvas.bmp.GetPixel(x, y).A > 100) count++;
+                        visible &= count > 5 && count < 300;
+                    }
+                }
+            }
+            Check("idle, play and sleep retain transparent overlay background", clean && visible);
+            canvas.Clear();
+            canvas.DrawEffects(g => { using (var b = new SolidBrush(Color.FromArgb(128, 200, 100, 50))) g.FillRectangle(b, 20, 20, 10, 10); });
+            Color c = canvas.bmp.GetPixel(24, 24);
+            Check("effect-only alpha remains transparent outside its shape", canvas.bmp.GetPixel(0, 0).A == 0 && Math.Abs(c.A - 128) <= 1);
+            canvas.Clear(); canvas.DrawEffects(g => { });
+            Check("cached effect layer clears on the next frame", canvas.bmp.GetPixel(24, 24).A == 0);
+        }
         var js = new System.Web.Script.Serialization.JavaScriptSerializer(); int lost = 0;
         for (int i = 0; i < 200; i++) { var r = Style.Surprise(); if (Style.FromJson(js.Deserialize<Dictionary<string, object>>(js.Serialize(r.ToJson()))).Key != r.Key) lost++; } Check("styles survive saving", lost == 0, lost);
         var mac = Style.FromJson(js.Deserialize<Dictionary<string, object>>("{\"id\":\"X\",\"name\":\"From a Mac\",\"animal\":\"fox\",\"pattern\":2,\"accessory\":\"bow\",\"fluff\":2.4000000953674316,\"nose\":true,\"emoji\":\"\U0001F438\"}")); Check("opens a style made on a Mac", mac.animal == Animal.fox && mac.pattern == Pattern.tuxedo && mac.accessory == Accessory.bow && mac.nose);
@@ -240,4 +275,5 @@ static class SelfTest
         step = "closing"; s.Close(); Wait(0.2); Check("closes", bad == null, bad); File.WriteAllText(Path.Combine(dir, "studio.txt"), log.ToString()); return ok;
     }
 }
+
 
