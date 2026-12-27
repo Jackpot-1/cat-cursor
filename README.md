@@ -41,11 +41,13 @@ It also has a ball of yarn you can throw around the screen (in the same menu).
 
 Leave the mouse alone for a few seconds and your cat starts to play. Pick its toy in the **Cursor** tab: a ball of yarn, a wind-up mouse, a feather, a plush fish, a surprise, or nothing.
 
-## 13 characters
+## 15 characters
 
 ![The built-in characters](docs/characters.png)
 
 The hedgehog has a procedural coat of 35 quills that rises above the ears, a pointed snout, and the same animated reactions as the other animals. Its quill colour is customizable with the second colour setting.
+
+Godzilla breathes a blue energy beam on a click or voice animation. Darth Vader carries a red energy blade that swings when you click. Both use original procedural figures and animations on Windows and Mac.
 
 ## 6 superheroes (Mac only for now)
 
