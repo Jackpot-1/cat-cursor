@@ -131,7 +131,7 @@ sealed class Overlay
             yarn = new Yarn(); follower = new Follower();
             Native.GetCursorPos(out var at); double S = Native.Scale(at), before = 0, slow = 1, raise = 0, fade = 1, scripted = 0;
             follower.jump(new P2(at.x / S + 60, -at.y / S + 30)); win.Canvas(8, 8).Clear(); win.Present(at.x, at.y, 0); win.Show(true);
-            float? volume = SystemVolume.Read(), said = null; bool busy = false, menu = false, typing = false, away = false, swapped = false, deaf = false; uint lastInput = 0; string pointer = "";
+            float? volume = SystemVolume.Read(), said = null; bool busy = false, menu = false, typing = false, away = false, swapped = false, deaf = false; uint lastInput = 0; double typingLeft = 0; Native.POINT lastMouse = at; string pointer = "";
             var clock = System.Diagnostics.Stopwatch.StartNew();
             while (!stop)
             {
@@ -158,7 +158,9 @@ sealed class Overlay
                 double scrollDelta = wheelScroll != 0 ? wheelScroll : ears.scroll;
                 // Something was typed if Windows saw input and the mouse did nothing. No key is ever read.
                 // Windows hides clicks in administrator programs from us, so there the guess would be wrong.
-                var li = new Native.LASTINPUT { size = 8 }; Native.GetLastInputInfo(ref li); bool typed = li.time != lastInput && ears.events == 0 && scrollDelta == 0; lastInput = li.time;
+                var li = new Native.LASTINPUT { size = 8 }; Native.GetLastInputInfo(ref li); bool mouseChanged = at.x != lastMouse.x || at.y != lastMouse.y || ears.events != 0 || scrollDelta != 0;
+                bool typed = lastInput != 0 && li.time != lastInput && !mouseChanged;
+                lastInput = li.time; lastMouse = at;
                 MouseSample m;
                 if (script != null) { scripted += dt; if (!(script(scripted) is MouseSample x)) { done?.Invoke(); return; } m = x; }
                 else
@@ -166,20 +168,22 @@ sealed class Overlay
                     m = new MouseSample { p = new P2(at.x / S, -at.y / S), left = Down(swapped ? 2 : 1), right = Down(swapped ? 1 : 2), other = Down(4), leftClicks = swapped ? ears.right : ears.left, rightClicks = swapped ? ears.left : ears.right, otherClicks = ears.other, scroll = scrollDelta, volume = said, busy = busy, small = menu, typed = typed };
                     said = null;
                 }
-                if (typed && !deaf && model.set.hideTyping && follower.idle > 0.3) typing = true;
+                typingLeft = Math.Max(0, typingLeft - dt);
+                if (typed && !deaf && model.set.hideTyping && follower.idle > 0.3) typingLeft = 0.8;
                 ears.left = ears.right = ears.other = ears.events = 0; ears.scroll = 0;
 
-                double k = model.set.size / 100; follower.size = k; follower.allowSleep = model.set.naps; follower.toy = Toys.Read(model.set.toy);
+                double k = model.set.size / 100; follower.size = k; follower.allowSleep = model.set.naps; follower.toy = Toys.Read(model.set.toy); follower.anim.animal = model.Current.animal;
                 var was = follower.pos; follower.step(dt, m);
                 if (script == null && follower.cue is Act cue) model.Sound(cue);
-                if (follower.idle < 0.05 || deaf || follower.calm > 30 && follower.anim.act == Act.play) typing = false;     // long over: come back and play
+                if (mouseChanged || follower.idle < 0.05 || deaf || !model.set.hideTyping) typingLeft = 0;
+                typing = model.set.hideTyping && typingLeft > 0;
 
                 // The arrow becomes the dot. Asked again now and then, because Windows reloads its pointers when the theme changes.
-                string want = script != null || !model.set.hidePointer || away ? "own" : (model.set.showDot && !typing ? "dot" : "none") + S;
+                string want = script != null || !model.set.hidePointer || away ? "own" : (model.set.showDot ? "dot" : "none") + S;
                 if (want != pointer || raise > 2) { if (want == "own") SystemPointer.Restore(); else SystemPointer.Replace(want.StartsWith("dot"), S); pointer = want; }
                 if (raise > 2) raise = 0;
 
-                fade += ((typing || away ? 0 : 1) - fade) * (1 - Math.Exp(-10 * dt));
+                fade += ((away ? 0 : typing ? 0.55 : 1) - fade) * (1 - Math.Exp(-10 * dt));
                 double z = S * k * follower.shrink, x0 = follower.pos.x * S - Rig.OriginX * z, y0 = -follower.pos.y * S + Rig.OriginY * z;
                 int left = (int)Math.Floor(x0), bottom = (int)Math.Ceiling(y0), w = (int)Math.Ceiling(Rig.CanvasW * z) + 1, h = (int)Math.Ceiling(Rig.CanvasH * z) + 1;
                 if (fade > 0.01 || script != null)

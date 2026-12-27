@@ -5,7 +5,7 @@ enum Still {
     static func image(_ s: Style, act: Act = .idle, t: Float = 0, heading: Float = -2.3, scale: CGFloat = 2, crop: CGRect = CGRect(x: 0, y: 0, width: 240, height: 220), shadow: Float = 1, bones: Bool = false, tweak: ((inout Pose) -> Void)? = nil) -> CGImage? {
         let w = Int(crop.width * scale), h = Int(crop.height * scale)
         guard let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        let a = Animator(); a.heading = heading
+        let a = Animator(); a.heading = heading; a.animal = s.animal
         if act == .walk { a.gait = 1.6 } else if act == .run { a.gait = 2.6 }
         a.play(act); a.seek(t)
         c.scaleBy(x: scale, y: scale); c.translateBy(x: -crop.minX, y: -crop.minY)
@@ -15,7 +15,7 @@ enum Still {
             return c.makeImage()
         }
         var p = a.pose; tweak?(&p)
-        let f = buildRig(p, style: s, heading: heading + a.spin, eyes: a.eyes, spinner: act == .loading ? frac(t) : -1, time: t, shadow: shadow, wind: a.wind)
+        let f = buildRig(p, style: s, heading: heading + a.spin, eyes: a.eyes, spinner: act == .loading ? frac(t) : -1, time: t, shadow: shadow, wind: a.wind, attackAge: a.attackAge)
         if let g = Renderer.shared.image(f, crop: crop, scale: scale) { c.draw(g, in: crop) }
         Effects.draw(c, a, f, s, bones: bones)
         return c.makeImage()
@@ -72,7 +72,7 @@ enum Still {
                 }
                 let view = CGRect(x: 0, y: 0, width: 520, height: 260), o = CGPoint(x: CGFloat(col) * 520, y: y0)
                 if let g = SparkRenderer.shared.image(p.sparks(s, k: k), view, scale: 1) { c.draw(g, in: view.offsetBy(dx: o.x, dy: o.y)) }
-                let a = f.anim, r = buildRig(a.pose, style: s, heading: a.heading, eyes: a.eyes, spinner: -1, time: a.time, wind: a.wind), box = CGRect(x: 0, y: 0, width: 240, height: 220)
+                let a = f.anim, r = buildRig(a.pose, style: s, heading: a.heading, eyes: a.eyes, spinner: -1, time: a.time, wind: a.wind, attackAge: a.attackAge), box = CGRect(x: 0, y: 0, width: 240, height: 220)
                 if let g = Renderer.shared.image(r, crop: box, scale: k) { c.draw(g, in: CGRect(x: o.x + f.pos.x - 120 * k, y: o.y + f.pos.y - 58 * k, width: 240 * k, height: 220 * k)) }
             }
         }
@@ -88,7 +88,7 @@ enum Still {
             let a = Animator(), s = Style.builtins[[1, 0, 8, 4][(n + side) % 4]]; a.heading = side == 0 ? -2.35 : -0.8; a.toys = toy; a.play(.sit); a.snap(); a.play(.play)
             for k in 0..<cols {
                 for _ in 0..<21 { a.step(1 / 60) }
-                let f = buildRig(a.pose, style: s, heading: a.heading, eyes: a.eyes, spinner: -1, time: a.time), row = (n * 2 + side) * 2 + k / 9
+                let f = buildRig(a.pose, style: s, heading: a.heading, eyes: a.eyes, spinner: -1, time: a.time, attackAge: a.attackAge), row = (n * 2 + side) * 2 + k / 9
                 let o = CGRect(x: (k % 9) * cw, y: H - (row + 1) * chh, width: cw, height: chh), box = CGRect(x: 0, y: 0, width: 240, height: 220)
                 c.saveGState(); c.translateBy(x: o.minX, y: o.minY); c.scaleBy(x: CGFloat(cw) / 240, y: CGFloat(cw) / 240)
                 if let g = Renderer.shared.image(f, crop: box, scale: 1) { c.draw(g, in: box) }; Effects.draw(c, a, f, s); c.restoreGState()

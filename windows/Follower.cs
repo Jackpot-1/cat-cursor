@@ -101,11 +101,13 @@ sealed class Follower
         scrollIdle = m.scroll != 0 ? 0 : scrollIdle + dt;
         bool moving = unit > 26 || err > 9 * k;
         void Hit(Act a) { anim.play(a, true); cue = a; }
+        bool attacking = (anim.animal == Animal.godzilla || anim.animal == Animal.vader) && anim.AttackAge >= 0 && !anim.finished;
         if (shake is Act s)
         {
             if (s == Act.fall) { anim.heading = cos(anim.heading) <= 0 ? -2.75f : -0.4f; wanted = anim.heading; }
             Hit(s);
         }
+        else if (attacking && m.leftClicks + m.rightClicks + m.otherClicks > 0) { /* finish before retriggering */ }
         else if (m.leftClicks > 0) Hit(Act.leftPaw);
         else if (m.rightClicks > 0) Hit(Act.rightPaw);
         else if (m.otherClicks > 0) Hit(Act.bothPaws);

@@ -19,7 +19,7 @@ struct Uniforms
     public V4 p2;       // mouth, spinner (-1 = none), nose, eye size
     public V4 p3;       // shadow alpha, pupil size, animal, unused
 }
-enum Part { body = 0, neck, head, foreleg, forelow, hindleg, hindlow, paw, ear, tail, acc, white, muzzle, quill, quillCoat, figure, panel, trim, energy }
+enum Part { body = 0, neck, head, foreleg, forelow, hindleg, hindlow, paw, ear, tail, acc, white, muzzle, quill, quillCoat, figure, panel, trim, energy, weapon, mouthInterior, helmet, chargedFin, mask }
 
 sealed class RigFrame
 {
@@ -73,17 +73,24 @@ sealed class Rig
         o.bones.Add(new[] { Flat(root), Flat(knee), Flat(paw), Flat(foot) });
     }
 
-    public static RigFrame Build(Pose pose, Style s, float heading, EyeMode eyes, float spinner, float time, float shadow = 1) {
+    public static RigFrame Build(Pose pose, Style s, float heading, EyeMode eyes, float spinner, float time, float shadow = 1, float attackAge = -1) {
         if (s.animal == Animal.hedgehog) { pose.hip.z *= 0.82f; pose.chest.z *= 0.82f; pose.head.z *= 0.79f; }
-        return new Rig(pose, heading).Run(s, eyes, spinner, time, shadow);
+        return new Rig(pose, heading).Run(s, eyes, spinner, time, shadow, attackAge);
     }
 
-    RigFrame Monster(Style s, EyeMode eyes, float spinner, float time, float shadow)
+    RigFrame Monster(Style s, EyeMode eyes, float spinner, float time, float shadow, float attackAge)
     {
-        bool dino = s.animal == Animal.godzilla; float crouch = (pose.hip.z - 33) * 0.65f;
-        var waist = new V3(-5, 0, 31 + crouch); var shoulders = new V3(2, 0, 55 + crouch);
-        var skull = new V3(7 + (pose.head.x - 23) * 0.22f, pose.head.y * 0.35f, 75 + (pose.head.z - 58) * 0.65f);
-        float yaw = pose.headYaw * 0.7f, pitch = pose.headPitch * 0.45f;
+        bool dino = s.animal == Animal.godzilla;
+        float Ramp(float x) { float k = clamp01(x); return k * k * (3 - 2 * k); }
+        float age = attackAge, charge = age >= 0 ? Ramp(age / 0.32f) * (1 - Ramp((age - 0.39f) / 0.16f)) : 0;
+        float blast = age >= 0 ? Ramp((age - 0.30f) / 0.10f) * (1 - Ramp((age - 0.86f) / 0.24f)) : 0;
+        float jaw = age >= 0 ? Ramp((age - 0.18f) / 0.19f) * (1 - Ramp((age - 0.93f) / 0.22f)) : 0;
+        float swing = age >= 0 ? sin(PI * Ramp(age / 0.68f)) : 0;
+        float recoil = dino ? blast * (1 + 0.22f * sin(time * 48)) : 0;
+        float crouch = (pose.hip.z - 33) * 0.65f - (dino ? charge * 4 : 0);
+        var waist = new V3(-5, 0, 31 + crouch); var shoulders = new V3(2 - charge * (dino ? 5 : 0) - recoil * 3, 0, 55 + crouch + (dino ? charge * 3 : 0));
+        var skull = new V3(7 + (pose.head.x - 23) * 0.22f, pose.head.y * 0.35f, 75 + (pose.head.z - 58) * 0.65f + (dino ? charge * 7 + recoil * 2 : 0)) - new V3(dino ? charge * 7 + recoil * 4 : 0, 0, 0);
+        float yaw = pose.headYaw * 0.7f, pitch = pose.headPitch * 0.45f + (dino ? charge * 0.58f - blast * 0.13f : 0);
         F = new V3(cos(yaw) * cos(pitch), sin(yaw) * cos(pitch), sin(pitch)); L = new V3(-sin(yaw), cos(yaw), 0); U = V3.Cross(F, L); hs = s.head;
         V3 Hm(float f, float l, float u) => skull + (F * f + L * l + U * u) * hs;
         Add(waist, (dino ? 17 : 12) * s.chub, shoulders, (dino ? 13 : 14) * s.chub, Part.figure, 5);
@@ -98,7 +105,7 @@ sealed class Rig
             Add(knee, 6.5f, foot, 5.5f, Part.figure, 3);
             Add(foot, 6.5f, foot + new V3(dino ? 8 : 5, 0, 0), 5, Part.figure, 2);
             var shoulder = shoulders + new V3(0, side * 12, -1);
-            var palm = shoulders + new V3(8 + (fore.x - 13) * 0.48f, side * 15, -14 + (fore.z - 5) * 0.65f);
+            var palm = shoulders + new V3(8 + (fore.x - 13) * 0.48f + (dino ? -charge * 6 + blast * 5 : side < 0 ? 9 * swing : 0), side * (15 + (dino ? jaw * 4 : 0)), -14 + (fore.z - 5) * 0.65f + (dino ? charge * 5 : side < 0 ? 6 * swing : 0));
             var elbow = V3.Mix(shoulder, palm, 0.5f) - new V3(4, 0, 1);
             Add(shoulder, 6.5f, elbow, 4.8f, Part.figure, 3); Add(elbow, 4.8f, palm, 5, Part.figure, 3);
             if (dino) { for (int toe = -1; toe <= 1; toe++) Add(palm + new V3(2, toe * 2.8f, 0), 1.2f, palm + new V3(5, toe * 2.8f, -1), 0.6f, Part.white, 0); }
@@ -110,53 +117,74 @@ sealed class Rig
         {
             Add(waist + new V3(10, 0, -4), 10, shoulders + new V3(10, 0, -4), 8, Part.panel, 2);
             Add(Hm(-3, 0, 1), 16 * hs, Hm(4, 0, -1), 13 * hs, Part.head, 4, U);
-            Add(Hm(8, 0, -5), 9 * hs, Hm(22, 0, -6), 6 * hs, Part.muzzle, 4, U);
-            Add(Hm(9, 0, -11), 6 * hs, Hm(20, 0, -11), 4 * hs, Part.panel, 1);
-            foreach (float side in new[] { -1f, 1f }) for (int i = 0; i < 3; i++) { float x = i * 3.1f + 11; Add(Hm(x, side * 5, -9), 1.2f, Hm(x, side * 5, -12), 0.45f, Part.white, 0); }
-            for (int i = 0; i < 6; i++) { float k = i / 5f; var center = V3.Mix(waist, shoulders, k) - new V3(13, 0, 0); Add(center, 5, center + new V3(-9 - 3 * sin(k * PI), 0, 9), 0.8f, Part.energy, 0.4f); }
+            V3 J(float f, float l, float u) { float a = jaw * 0.73f, x = f - 3, z = u + 8; return Hm(3 + x * cos(a) + z * sin(a), l, -8 - x * sin(a) + z * cos(a)); }
+            Add(Hm(7, 0, -3), 7.5f * hs, Hm(22, 0, -4), 5.7f * hs, Part.muzzle, 2, U);
+            Add(Hm(3, 0, -8), 5.5f * hs, J(12, 0, -9), 4.2f * hs, Part.mouthInterior, 0);
+            Add(J(5, 0, -10), 5.2f * hs, J(22, 0, -10), 3.8f * hs, Part.figure, 1);
+            foreach (float side in new[] { -1f, 1f }) for (int i = 0; i < 4; i++) {
+                float x = i * 3.1f + 11;
+                Add(Hm(x, side * 4.6f, -7.5f), 1.15f * hs, Hm(x, side * 4.6f, -10.7f), 0.3f * hs, Part.white, 0);
+                Add(J(x, side * 3.5f, -8), 0.85f * hs, J(x, side * 3.5f, -5.8f), 0.25f * hs, Part.white, 0);
+            }
+            for (int i = 0; i < 6; i++) { float k = i / 5f; var center = V3.Mix(waist, shoulders, k) - new V3(13, 0, 0); Add(center, 5, center + new V3(-9 - 3 * sin(k * PI), 0, 9), 0.8f, Part.chargedFin, 0.4f, t0: max(blast, charge * Ramp(age * 5 - (1 - k) * 1.4f)), t1: max(blast, charge * Ramp(age * 5 - (1 - k) * 1.4f))); }
             var last = waist - new V3(8, 0, 4); var tailPts = new List<V2> { Flat(last) };
             for (int i = 0; i < 12; i++)
             {
                 float k = i / 12f; var next = last + new V3(-4.8f * s.tail, sin(k * 4 + time * 2) * k * 2, -1.1f + 0.5f * sin(k * 3));
                 Add(last, 10 * (1 - k) + 1, next, 10 * (1 - (i + 1) / 12f) + 1, Part.figure, 2);
-                if (i < 7) Add(last + new V3(0, 0, 5), 3.4f * (1 - k), last + new V3(-3, 0, 13 * (1 - k)), 0.5f, Part.energy, 0);
+                if (i < 7) Add(last + new V3(0, 0, 5), 3.4f * (1 - k), last + new V3(-3, 0, 13 * (1 - k)), 0.5f, Part.chargedFin, 0, t0: max(blast, charge * Ramp(age * 5 - (1 - k))), t1: max(blast, charge * Ramp(age * 5 - (1 - k))));
                 last = next; tailPts.Add(Flat(last));
             }
-            o.bones.Add(tailPts.ToArray()); o.attackBase = Flat(Hm(24, 0, -9)); var dir = ViewDir(F); o.attackDir = new V2(dir.x, dir.y);
+            o.bones.Add(tailPts.ToArray()); var emitter = Hm(20, 0, -9 - jaw * 2); var beamDir = (F - U * (0.18f + 0.12f * jaw)).Unit;
+            o.attackBase = Flat(emitter); var dir = ViewDir(beamDir); o.attackDir = new V2(dir.x, dir.y);
+            if (blast > 0.01f) {
+                float reach = 95 * Ramp((age - 0.30f) / 0.14f), r = (2.8f + 1.0f * sin(time * 42)) * (0.35f + 0.65f * blast);
+                var start = Flat(emitter); var next = Flat(emitter + beamDir); var q = new V2(next.x - start.x, next.y - start.y);
+                if (q.x > 0.001f) reach = min(reach, (CanvasW - 13 - start.x) / q.x);
+                if (q.x < -0.001f) reach = min(reach, (13 - start.x) / q.x);
+                if (q.y > 0.001f) reach = min(reach, (CanvasH - 13 - start.y) / q.y);
+                if (q.y < -0.001f) reach = min(reach, (13 - start.y) / q.y);
+                reach = max(0, reach);
+                Add(emitter, r, emitter + beamDir * reach, r, Part.weapon, 0, t0: blast, t1: blast);
+            }
         }
         else
         {
             R = 18 * hs;
-            Add(Hm(-3, 0, 5), 18 * hs, Hm(-2, 0, -5), 17 * hs, Part.figure, 3);
-            Add(Hm(-6, 0, -7), 15 * hs, Hm(-7, 0, -14), 19 * hs, Part.panel, 2);
-            Add(Hm(9, 0, 3), 12 * hs, Hm(11, 0, -9), 10 * hs, Part.trim, 2);
-            foreach (float side in new[] { -1f, 1f })
-            {
-                Add(Hm(21, side * 5, 5), 3.6f * hs, Hm(16, side * 12, 6), 3.3f * hs, Part.panel, 0);
-                Add(Hm(21, side * 2, -3), 3 * hs, Hm(18, side * 9, -12), 4 * hs, Part.panel, 0);
-                Add(Hm(24, side * 2, -6), 1.1f, Hm(22, side * 5, -12), 0.8f, Part.trim, 0);
+            Add(Hm(-4, 0, 7), 17.5f * hs, Hm(-3, 0, 0), 16.8f * hs, Part.helmet, 2);
+            Add(Hm(-8, 0, -5), 14 * hs, Hm(-9, 0, -14), 17 * hs, Part.helmet, 2);
+            Add(Hm(5, 0, 0), 11.6f * hs, Hm(7, 0, -11), 10.2f * hs, Part.mask, 1);
+            foreach (float side in new[] { -1f, 1f }) {
+                Add(Hm(-1, side * 12, 3), 7.8f * hs, Hm(15.7f, side * 18, -16), 3.5f * hs, Part.helmet, 4);
+                Add(Hm(-7, side * 11, -7), 8 * hs, Hm(9, side * 17, -16), 5.2f * hs, Part.helmet, 4);
+                Add(Hm(7, side * 12.5f, 6), 4.7f * hs, Hm(15, side * 6.5f, 8), 3.5f * hs, Part.helmet, 2);
+                Add(Hm(15, side * 6.5f, 8), 3.5f * hs, Hm(16.2f, 0, 4), 2.2f * hs, Part.helmet, 2);
             }
-            Add(Hm(22, 0, -4), 2, Hm(22, 0, -13), 4.2f, Part.panel, 0);
             for (int side = -1; side <= 1; side++) Add(shoulders + new V3(-8, side * 9, 0), 7, waist + new V3(-14, side * 13, -17 + sin(time * 5 + side) * 2), 8, Part.panel, 3);
             var chest = shoulders + new V3(13, 0, -10);
             Add(chest + new V3(0, 0, -4), 5.5f, chest + new V3(0, 0, 4), 5.5f, Part.trim, 0);
             for (int j = -1; j <= 1; j++) Add(chest + new V3(4, j * 3, 1), 1.2f, chest + new V3(4, j * 3, 3), 1.2f, j == 0 ? Part.white : Part.energy, 0);
-            Add(hand - new V3(0, 0, 4), 2.4f, hand + new V3(0, 0, 5), 2.4f, Part.trim, 0);
-            o.attackBase = Flat(hand + new V3(0, 0, 5)); o.attackDir = new V2(0, 1);
+            float angle = -0.38f + swing * 2.0f;
+            var bladeDir = new V3(sin(angle), -0.32f + swing * 0.95f, cos(angle)).Unit;
+            var hilt = hand + bladeDir * 3;
+            Add(hand - bladeDir * 4, 2.1f, hilt + bladeDir * 3, 2.1f, Part.trim, 0);
+            var emitter = hilt + bladeDir * 3;
+            Add(emitter, 1.65f, emitter + bladeDir * 44, 1.65f, Part.weapon, 0, t0: 1, t1: 1);
+            o.attackBase = Flat(emitter); var dir = ViewDir(bladeDir); o.attackDir = new V2(dir.x, dir.y);
         }
         var hc = Proj(World(skull)); var fur = Style.Vec(s.fur); float lum = fur.x * 0.3f + fur.y * 0.59f + fur.z * 0.11f;
         float Line(float x) => lum < 0.25f ? x + (1 - x) * 0.26f : x * 0.72f;
         o.u.headC = new V4(hc, R); o.u.headF = new V4(ViewDir(F), 0); o.u.headL = new V4(ViewDir(L), 0); o.u.headU = new V4(ViewDir(U), 0);
         o.u.fur = fur; o.u.fur2 = Style.Vec(s.fur2); o.u.eye = Style.Vec(s.eye); o.u.pupil = Style.Vec(s.pupil); o.u.outline = Style.Vec(s.outline); o.u.inner = Style.Vec(s.inner); o.u.acc = Style.Vec(s.accessoryColor);
         o.u.line = new V4(Line(fur.x), Line(fur.y), Line(fur.z), 1);
-        o.u.p1 = new V4(0, 2.5f * s.outlineWidth, (int)eyes, pose.eyeOpen); o.u.p2 = new V4(pose.mouth, spinner, 0, s.eyeSize); o.u.p3 = new V4(0.17f * shadow, s.pupilSize, (int)s.animal, 0);
+        o.u.p1 = new V4(0, 2.5f * s.outlineWidth, dino && age >= 0 ? 0 : (int)eyes, pose.eyeOpen); o.u.p2 = new V4(dino ? 0 : pose.mouth, spinner, 0, s.eyeSize); o.u.p3 = new V4(0.17f * shadow, s.pupilSize, (int)s.animal, 0);
         o.u.view.z = o.prims.Count; o.u.view.w = time; o.head = new V2(hc.x, hc.y); o.earTop = Flat(skull + new V3(0, 0, 24)); o.paw = Flat(hand);
         return o;
     }
 
     RigFrame Run(Style s, EyeMode eyes, float spinner, float time, float shadow)
     {
-        if (s.animal == Animal.godzilla || s.animal == Animal.vader) return Monster(s, eyes, spinner, time, shadow);
+        if (s.animal == Animal.godzilla || s.animal == Animal.vader) return Monster(s, eyes, spinner, time, shadow, attackAge);
         // Torso
         var axis = (pose.chest - pose.hip).Unit;
         var dorsal = (new V3(-axis.z, 0, axis.x) + new V3(0, 0, 0.001f)).Unit;

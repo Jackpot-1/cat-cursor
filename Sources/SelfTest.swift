@@ -131,11 +131,25 @@ enum SelfTest {
             check("hedgehog voice uses existing squeak", Sounds.name(.meow, .hedgehog) == "voice-bunny")
         } else { check("hedgehog preset is present", false) }
         for s in Style.builtins.filter({ $0.animal == .godzilla || $0.animal == .vader }) {
-            let a = Animator()
+            let a = Animator(); a.animal = s.animal
             for act in Act.allCases {
                 a.play(act); a.seek(0.4)
-                let f = buildRig(a.pose, style: s, heading: -1.7, eyes: a.eyes, spinner: -1, time: 0.4)
+                let f = buildRig(a.pose, style: s, heading: -1.7, eyes: a.eyes, spinner: -1, time: 0.4, attackAge: a.attackAge)
                 check("\(s.id) \(act.rawValue): figure and attack anchor", f.prims.count > 10 && f.prims.count < 100 && f.prims.allSatisfy { $0.a.x.isFinite && $0.b.y.isFinite } && f.attackBase.x.isFinite && f.attackBase.y.isFinite)
+            }
+        }
+        // Weapon timing, held-button behavior and complete phase geometry.
+        for s in Style.builtins.filter({ $0.animal == .godzilla || $0.animal == .vader }) {
+            let a = Animator(); a.animal = s.animal; a.play(.leftPaw); a.held = true
+            for _ in 0..<36 { a.step(1 / 60) }
+            check("\(s.id) attack progresses with button held", a.t > 0.50 && !a.finished)
+            for age in [Float(-1), 0.2, 0.6, 1.18] {
+                for heading in [Float(-2.4), -1.57, 0, 1.57] {
+                    let r = buildRig(a.pose, style: s, heading: heading, eyes: .open, spinner: -1, time: 0.6, attackAge: age)
+                    let weapons = r.prims.filter { $0.info.x == Part.weapon.rawValue }
+                    let expected = s.animal == .vader || age == 0.6
+                    check("\(s.id) \(age) \(heading) weapon phase", weapons.count == (expected ? 1 : 0) && r.prims.count < 100 && weapons.allSatisfy { $0.a.z.isFinite && $0.b.z.isFinite })
+                }
             }
         }
         // Heroes
