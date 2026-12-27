@@ -12,7 +12,7 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     defaults: { run: { working-directory: windows, shell: pwsh } }
     env: { CATCURSOR_DIR: '${{ github.workspace }}\settings' }
     steps:
@@ -33,8 +33,12 @@ jobs:
           $bad = 0; $s = (Resolve-Path ../shots).Path
           function Go($flag, $arg) { $env:CATCURSOR_DIR = "$pwd\..\settings\$($flag.Trim('-'))$(Split-Path $arg -Leaf)"; $p = Start-Process "out/Cat Cursor.exe" -ArgumentList $flag, "`"$arg`"" -PassThru; $null = $p.Handle; @{ p = $p; flag = $flag } }
           function Done($l) { foreach ($x in $l) { if (!$x.p.WaitForExit(260000)) { "$($x.flag) hung"; $x.p.Kill(); $script:bad = 1 } elseif ($x.p.ExitCode) { "$($x.flag) returned $($x.p.ExitCode)"; $script:bad = 1 }; "$($x.flag) took {0:N0} s" -f ($x.p.ExitTime - $x.p.StartTime).TotalSeconds } }
-          Done @((Go '--logictest' "$s\logic.txt"), (Go '--sheet' "$s\sheet.png"), (Go '--studiotest' $s))
-          Done @(1..3 | ForEach-Object { Go '--studiotest' "$s\again$_" })
+          # Each suite still runs, but graphics-heavy suites must not compete for
+          # the same runner GPU (or CPU if Direct3D has switched to WARP).
+          Done @(, (Go '--logictest' "$s\logic.txt"))
+          Done @(, (Go '--sheet' "$s\sheet.png"))
+          Done @(, (Go '--studiotest' $s))
+          foreach ($n in 1..3) { Done @(, (Go '--studiotest' "$s\again$n")) }
           Done @(, (Go '--screentest' $s))
           Get-ChildItem $s -Recurse -Filter *.txt | Get-Content | Where-Object { $_ }
           if (Test-Path "$env:TEMP/catcursor-error.txt") { Get-Content "$env:TEMP/catcursor-error.txt" }
