@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Cat Cursor
+Comment=An animated desktop companion that follows your mouse
+Exec=cat-cursor
+Icon=cat-cursor
+Terminal=false
+Categories=Utility;Amusement;
