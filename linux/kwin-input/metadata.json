@@ -1,0 +1,9 @@
+{
+    "KPlugin": {
+        "Id": "catcursorinput",
+        "Name": "Cat Cursor input reactions",
+        "Description": "Observe mouse buttons and scrolling for Cat Cursor animations",
+        "EnabledByDefault": false,
+        "License": "GPL-2.0-or-later"
+    }
+}

@@ -22,6 +22,38 @@ jobs:
           cd linux
           CAT_CURSOR_TEST_DBUS=1 dbus-run-session -- /usr/bin/python3 -m unittest -v
           node test_kwin_pointer.js
+          g++ -std=c++20 -Wall -Wextra -Werror kwin-input/test_event_buffer.cpp -o /tmp/test-kwin-events
+          /tmp/test-kwin-events
+  kwin-native:
+    # The plugin ABI is tied to the installed compositor. Compile against two
+    # real distro SDKs independently of the Windows artwork/desktop package.
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distro: debian-13
+            image: debian:trixie
+          - distro: fedora-44
+            image: fedora:44
+    container: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install matching KWin SDK (Debian)
+        if: matrix.distro == 'debian-13'
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends cmake g++ ninja-build extra-cmake-modules kwin-dev qt6-base-dev qt6-declarative-dev libkf6coreaddons-dev libwayland-dev libepoxy-dev libdrm-dev libvulkan-dev
+      - name: Install matching KWin SDK (Fedora)
+        if: matrix.distro == 'fedora-44'
+        run: dnf install -y cmake gcc-c++ ninja-build extra-cmake-modules kwin-devel qt6-qtbase-devel qt6-qtdeclarative-devel kf6-kcoreaddons-devel wayland-devel libepoxy-devel libdrm-devel vulkan-loader-devel
+      - name: Compile real KWin plugin
+        run: |
+          cmake -G Ninja -S linux/kwin-input -B /tmp/catcursor-kwin -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DKDE_INSTALL_USE_QT_SYS_PATHS=ON
+          cmake --build /tmp/catcursor-kwin --parallel 2
+          DESTDIR=/tmp/staged cmake --install /tmp/catcursor-kwin
+          find /tmp/staged -name catcursorinput.so -print -quit | grep catcursorinput.so
   artwork:
     runs-on: windows-latest
     timeout-minutes: 12
@@ -78,8 +110,9 @@ jobs:
         run: |
           mkdir -p dist/cat-cursor-linux
           package=dist/cat-cursor-linux
-          cp linux/{app.py,follower.py,xinput.py,kwin_pointer.py,kwin_pointer.js,wayland_overlay.py,cat-cursor,cat-cursor.desktop,README.md} "$package/"
+          cp linux/{app.py,follower.py,xinput.py,kwin_pointer.py,kwin_pointer.js,kwin_input.py,wayland_overlay.py,cat-cursor,cat-cursor.desktop,README.md} "$package/"
           cp -r linux/assets "$package/assets"
+          cp -r linux/kwin-input "$package/kwin-input"
           cp -r Sounds "$package/Sounds"
           chmod +x "$package/cat-cursor"
           tar -C dist -czf dist/cat-cursor-linux.tar.gz cat-cursor-linux
@@ -104,7 +137,7 @@ jobs:
           chmod +x "$root/usr/bin/cat-cursor"
           cat > "$root/DEBIAN/control" <<'EOF'
           Package: cat-cursor
-          Version: 1.1.0
+          Version: 1.2.0
           Section: utils
           Priority: optional
           Architecture: all

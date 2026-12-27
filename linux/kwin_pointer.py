@@ -4,6 +4,7 @@ import math
 import os
 from pathlib import Path
 import tempfile
+from kwin_input import KWinInput
 
 XML = """<node><interface name="org.catcursor.Pointer">
 <method name="Position"><arg name="x" type="s" direction="in"/>
@@ -14,11 +15,12 @@ SERVICE = "org.kde.KWin"
 SCRIPTING = "org.kde.kwin.Scripting"
 
 class KWinPointer:
-    opcode = None  # KWin scripting exposes position, but not mouse buttons/wheel.
+    opcode = None  # Position uses scripting; button/wheel support is optional.
 
     def __init__(self, gio, glib, script_path=None):
         self.gio, self.glib = gio, glib
         self.coords = None
+        self.reactions = None
         self.registration = 0
         self.name = "cat-cursor-" + str(os.getpid())
         self.loaded = False
@@ -48,6 +50,7 @@ class KWinPointer:
             self.loaded = True
             # Plasma 6. Older Plasma 5 uses /<id>.
             self._call("/Scripting/Script" + str(sid), "org.kde.kwin.Script", "run")
+            self.reactions = KWinInput(self.bus, self.owner, gio, glib)
         except Exception:
             self.close()
             raise
@@ -86,10 +89,19 @@ class KWinPointer:
     def position(self):
         return (*(self.coords or (0, 0)), 0)
 
-    def read(self):
-        return (*self.position(), (), 0)
+    def read(self, enabled=True):
+        reactions = getattr(self, "reactions", None)
+        held, clicks, wheel = reactions.read(enabled) if reactions else (0, (), 0)
+        return (*(self.coords or (0, 0)), held, clicks, wheel)
+
+    @property
+    def status(self):
+        return self.reactions.status if self.reactions else "KDE Wayland · Movement only"
 
     def close(self):
+        if self.reactions:
+            self.reactions.close()
+            self.reactions = None
         if self.loaded:
             self.loaded = False
             try:
