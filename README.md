@@ -23,6 +23,10 @@ Your mouse pointer, replaced by a little cat that runs after your mouse. Or a fo
 
 There is nothing else to install. The cat's icon sits next to the clock, and Control-Alt-Shift-C turns it on or off. To remove the app, quit it from that icon and delete the file.
 
+## Install on Linux (X11)
+
+A native Linux edition is built by the [Linux app workflow](https://github.com/JummyJuse/cat-cursor/actions/workflows/linux.yml). Download the `linux-x11` artifact for the portable archive or Debian/Ubuntu installer. It needs an X11/Xorg desktop session with compositing enabled and uses the original character models baked into transparent sprite animations. [Linux installation and compatibility details](linux/README.md).
+
 ## Turning it off
 
 The app asks for no permissions and never goes online. On a Mac, to turn the cat off, press Control-Option-Command-C or use its menu bar icon. Quitting brings your normal arrow back.
