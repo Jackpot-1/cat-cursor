@@ -239,7 +239,7 @@ sealed class Overlay
             }
             else Interlocked.Exchange(ref warned, 0);
         }, null, 1000, 1000))
-        using (var win = new Layer(false)) using (var ears = new Ears()) using (var wheel = new WheelListener()) using (var audio = new DesktopVolume())
+        using (var win = new CompanionWindow()) using (var ears = new Ears()) using (var wheel = new WheelListener()) using (var audio = new DesktopVolume())
         {
             yarn = new Yarn(); follower = new Follower();
             Native.GetCursorPos(out var at); double S = Native.Scale(at), before = 0, slow = 1, raise = 0, fade = 1, scripted = 0;
@@ -255,7 +255,7 @@ sealed class Overlay
             {
             while (!stop)
             {
-                Mark("pumping window messages"); Interlocked.Increment(ref uiTicks);
+                Mark("pumping window messages"); Interlocked.Increment(ref uiTicks); win.Touch();
                 int messages = 0;
                 while (messages++ < 128 && Native.PeekMessage(out var msg, IntPtr.Zero, 0, 0, 1)) { Native.TranslateMessage(ref msg); Native.DispatchMessage(ref msg); }
                 Mark("queued desktop actions"); while (todo.TryDequeue(out var job)) job();

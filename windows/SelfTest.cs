@@ -297,6 +297,27 @@ static class SelfTest
             Shot(Path.Combine(dir, "idle-yarn-region.png"));
         }
 
+        // Exercise the new, actually used WPF backend: independently owned
+        // HWND, tight alpha crop, and rejection of a corrupt rectangular frame.
+        using (var companion = new CompanionWindow())
+        {
+            var surface = companion.Canvas(100, 100);
+            surface.Clear(); surface.DrawEffects(g => g.FillRectangle(Brushes.Orange, 20, 25, 30, 40));
+            int x = (int)cx - 50, y = (int)-cy - 50;
+            companion.Present(x, y, 1); companion.Show(true);
+            bool ready = SpinWait.SpinUntil(() => { companion.Touch(); return companion.FramesPresented > 0 && Native.IsWindowVisible(companion.Handle); }, 8000);
+            bool crop = ready && Native.GetWindowRect(companion.Handle, out var r) && r.r - r.l == 32 && r.b - r.t == 42 &&
+                r.l == x + 19 && r.t == y + 24;
+            Check("WPF desktop companion presents a tightly cropped transparent sprite", crop);
+            surface.Clear(); surface.DrawEffects(g => g.Clear(Color.FromArgb(255, 25, 25, 25)));
+            companion.Present(x + 10, y + 10, 1);
+            bool kept = SpinWait.SpinUntil(() => { companion.Touch(); return Native.GetWindowRect(companion.Handle, out var q) &&
+                q.r - q.l == 32 && q.b - q.t == 42 && q.l == x + 29 && q.t == y + 34; }, 2500);
+            Check("WPF rejects an opaque corrupt canvas and moves the previous clean sprite", kept);
+            companion.Show(false);
+            Check("WPF companion can hide without a rectangular ghost", SpinWait.SpinUntil(() => !Native.IsWindowVisible(companion.Handle), 2000));
+        }
+
         // Real input, sent through Windows itself
         long arrow = SystemPointer.Fingerprint(); seen.Clear(); o = new Overlay(model);
         int liveFrames = 0;
