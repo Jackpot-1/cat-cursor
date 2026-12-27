@@ -162,7 +162,7 @@ float4 shade(float2 at) {
             float grille = max(max(uy+.23,-uy-.79),lx-(-uy-.20)*.87);
             col = lerp(col,float3(.36,.39,.42)*(.55+.45*light),cover(grille-.038,fw));
             col = lerp(col,float3(.018,.022,.028),cover(grille,fw));
-            float slot = abs(fract(lx*8.5+.5)-.5);
+            float slot = abs(frac(lx*8.5+.5)-.5);
             col = lerp(col,float3(.22,.25,.29),cover(grille,fw)*cover(slot-.18,fw*5.0));
             float bridge = max(lx-.076, max(uy-.22,-uy-.29));
             col = lerp(col,float3(.30,.33,.36)*(.65+.35*light),cover(bridge,fw));
