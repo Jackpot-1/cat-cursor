@@ -82,6 +82,8 @@ sealed class Animator
 
     public Animal animal = Animal.cat;
     bool IsTap => act == Act.leftPaw || act == Act.rightPaw || act == Act.bothPaws;
+    // All animator fields are value types; this freezes one frame for the preview worker.
+    public Animator Snapshot() => (Animator)MemberwiseClone();
     public float AttackDirection => act == Act.rightPaw ? -1f : 1f;
     public float AttackAge => IsTap || (act == Act.meow && animal == Animal.godzilla) ? t : -1;
     float? ActionDuration => AttackAge >= 0 && animal == Animal.godzilla ? 1.18f : IsTap && animal == Animal.vader ? 0.72f : act.Duration();
