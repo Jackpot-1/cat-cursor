@@ -24,7 +24,7 @@ sealed class Follower
     public double size = 1;             // points per rig unit
     public bool allowSleep = true;
     public Plaything toy = Plaything.none;      // what it plays with when nothing happens
-    public double calm; double playFrom = 12, playFor = 15;   // calm: no mouse and no keyboard
+    public double calm;   // calm: no mouse and no keyboard
     public double shrink = 1, idle, gap;
     public Act? cue;                    // set for the one frame where a move with a sound begins
     P2? last, trail, downAt;            // trail: dragged behind the pointer like a leash, so the cat faces where it is going
@@ -39,7 +39,7 @@ sealed class Follower
         double dx = m.p.x - from.x, moved = hypot(dx, m.p.y - from.y), wasIdle = idle;
         if (moved > 0.5 || m.leftClicks + m.rightClicks + m.otherClicks > 0 || m.scroll != 0) idle = 0; else idle += dt;
         if (idle < wasIdle) nextStretch = random(12, 17);
-        if (idle == 0 || m.typed) { if (calm > 0) { playFrom = random(11, 14); playFor = random(14, 20); } calm = 0; } else calm += dt;
+        if (idle == 0 || m.typed) calm = 0; else calm += dt;
         shrink += ((m.small ? 0.62 : 1) - shrink) * (1 - Math.Exp(-12 * dt));
         double k = size * shrink; var act = anim.act;
 
@@ -128,10 +128,14 @@ sealed class Follower
         else if (m.busy && anim.animal != Animal.vader && anim.animal != Animal.godzilla) anim.play(Act.loading);
         else if (act == Act.sleep && idle < 0.1) anim.play(Act.wake);
         else if (idle > (toy == Plaything.none ? 40 : 80) && allowSleep) anim.play(Act.sleep);
-        else if (toy != Plaything.none && calm > playFrom)
+        else if (toy != Plaything.none && calm >= 1.25)
         {
+            // Stay in the looping toy animation until interrupted. No scheduled
+            // 8–14 second sitting break between play cycles. The short initial
+            // calm threshold prevents a toy appearing while the user is typing.
+            bool changedToy = anim.toys != toy;
             anim.toys = toy;
-            if (calm < playFrom + playFor) anim.play(Act.play); else { playFrom = calm + random(8, 14); playFor = random(14, 20); anim.play(Act.sit); }
+            anim.play(Act.play, changedToy);
         }
         else if (idle > 6) { if (idle > nextStretch) { nextStretch = idle + random(14, 24); anim.play(Act.stretch, true); } else anim.play(Act.sit); }
         else anim.play(Act.idle);

@@ -253,6 +253,30 @@ sealed class Animator
             if (time > blinkAt) { p.eyeOpen = 0; }
             if (time > twitchAt) { p.earBack += 0.3f; }
         }
+        // A continuous secondary loop keeps the visible body moving even at
+        // the quietest part of a toy cycle, a held paw, or a resting pose.
+        // It uses the global animation clock, not the one-shot action clock.
+        switch (act)
+        {
+            case Act.idle: case Act.sit: case Act.loading: case Act.play:
+                p.head.z += 1.65f * sin(time * 3.1f);
+                p.headRoll += .085f * sin(time * 2.0f + .8f);
+                p.chest.z += .75f * sin(time * 3.1f + .65f);
+                p.headYaw += .07f * sin(time * 1.45f);
+                break;
+            case Act.sleep:
+                // The nap remains a nap, but breathing and a little head sway
+                // are always looping instead of settling into a static image.
+                p.hipR += .85f * sin(time * 2.25f);
+                p.chest.z += 1.05f * sin(time * 2.25f + .65f);
+                p.head.z += 1.2f * sin(time * 2.25f + 1.05f);
+                p.headRoll += .065f * sin(time * 1.6f);
+                break;
+            case Act.stretch: case Act.wake: case Act.leftPaw: case Act.rightPaw: case Act.bothPaws:
+                p.head.z += .65f * sin(time * 3.1f);
+                p.headRoll += .035f * sin(time * 2.1f);
+                break;
+        }
         return p;
     }
 

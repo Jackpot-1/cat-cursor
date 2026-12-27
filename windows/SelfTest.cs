@@ -56,14 +56,34 @@ static class SelfTest
         float sleepClock = quietFollower.anim.time, sleepHead = quietFollower.anim.pose.head.z;
         Go(0.7, quietFollower, (time, i) => At(500, 500));
         Check("hedgehog loops through quiet moves and continues breathing after sleep", quietMoves.Contains(Act.play) &&
-            quietMoves.Contains(Act.sit) && quietFollower.anim.act == Act.sleep &&
+            quietFollower.anim.act == Act.sleep &&
             quietFollower.anim.time > sleepClock + 0.5f && Math.Abs(quietFollower.anim.pose.head.z - sleepHead) > 0.001f);
         var wakeMoves = Go(1.3, quietFollower, (time, i) => At(530, 500));
         Check("hedgehog leaves sleep and resumes after one-shot wake", wakeMoves.Contains(Act.wake) && quietFollower.anim.act != Act.wake);
         f = Fresh(); f.allowSleep = false; Check("no nap when off", !Go(60, f, (t, i) => At(500, 500)).Contains(Act.sleep));
+        // All resting states should still move the visible body over every
+        // quarter second, not only the tail, which hedgehogs barely have.
+        foreach (var animal in new[] { Animal.hedgehog, Animal.cat })
+        foreach (var act in new[] { Act.idle, Act.sit, Act.sleep, Act.play })
+        {
+            var a = new Animator { animal = animal, toys = Plaything.yarn };
+            a.play(act, true); a.seek(2);
+            bool movingEachWindow = true;
+            for (int interval = 0; interval < 100; interval++)
+            {
+                var old = a.pose;
+                for (int i = 0; i < 15; i++) a.step(1 / 60f);
+                var now = a.pose;
+                movingEachWindow &= (now.head - old.head).Length + (now.chest - old.chest).Length +
+                    (now.hip - old.hip).Length + (now.fl - old.fl).Length + (now.fr - old.fr).Length +
+                    Math.Abs(now.headRoll - old.headRoll) * 20 > 0.02f;
+            }
+            Check(animal + " " + act + " continuously animates the visible body", movingEachWindow);
+        }
+
         Follower Left(Plaything toy) { var q = Fresh(); q.toy = toy; return q; }
-        f = Left(Plaything.yarn); Check("does not play too soon", !Go(8, f, (t, i) => At(500, 500)).Contains(Act.play)); s = Go(40, f, (t, i) => At(500, 500));
-        Check("plays when left alone, with breaks", s.Contains(Act.play) && s.Contains(Act.sit) && !s.Contains(Act.sleep)); Go(40, f, (t, i) => At(500, 500)); Check("sleeps after playing", f.anim.act == Act.sleep);
+        f = Left(Plaything.yarn); Check("starts looping play promptly", Go(2, f, (t, i) => At(500, 500)).Contains(Act.play)); s = Go(45, f, (t, i) => At(500, 500));
+        Check("plays continuously without scheduled sitting gaps", s.SetEquals(new[] { Act.play })); Go(40, f, (t, i) => At(500, 500)); Check("sleeps after playing", f.anim.act == Act.sleep);
         f = Left(Plaything.fish); Check("plays nothing while you type", !Go(60, f, (t, i) => { var m = At(500, 500); m.typed = i % 60 == 0; return m; }).Contains(Act.play));
         foreach (var toy in Toys.Real)
         {
@@ -336,7 +356,7 @@ static class SelfTest
         };
         stalled.renderDelayForTest = anim =>
         {
-            if (tapped && anim.time > 1.4f && anim.act == Act.idle && Interlocked.CompareExchange(ref injected, 1, 0) == 0)
+            if (tapped && anim.time > 1.4f && (anim.act == Act.idle || anim.act == Act.play) && Interlocked.CompareExchange(ref injected, 1, 0) == 0)
             {
                 Volatile.Write(ref ticksAtStall, Volatile.Read(ref stalled.uiTicks));
                 Thread.Sleep(6500);
