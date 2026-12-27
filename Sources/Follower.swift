@@ -104,14 +104,16 @@ final class Follower {
         scrollIdle = m.scroll != 0 ? 0 : scrollIdle + dt
         let moving = unit > 26 || err > 9 * k
         let attacking = (anim.animal == .godzilla || anim.animal == .vader) && anim.attackAge >= 0 && !anim.finished
-        if let s = shake {
+        if m.scroll == 0, let s = shake {
             if s == .fall { anim.heading = cos(anim.heading) <= 0 ? -2.75 : -0.4; wanted = anim.heading }
             anim.play(s, restart: true); cue = s
         }
-        else if attacking && m.leftClicks + m.rightClicks + m.otherClicks > 0 { /* finish the attack before retriggering */ }
+        else if m.scroll != 0 { if act != .roll { cue = .roll }; anim.play(.roll) }
+        else if attacking { /* let the attack finish even while the pointer moves */ }
         else if m.leftClicks > 0 { anim.play(.leftPaw, restart: true); cue = .leftPaw }
         else if m.rightClicks > 0 { anim.play(.rightPaw, restart: true); cue = .rightPaw }
         else if m.otherClicks > 0 { anim.play(.bothPaws, restart: true); cue = .bothPaws }
+        else if act == .roll && scrollIdle < 0.72 { }
         else if dragging { anim.play(.drag) }
         else if let v = m.volume {
             anim.loudness = v
@@ -120,12 +122,11 @@ final class Follower {
             if again { anim.step(0.13) }          // already talking: skip the pop-in
         }
         else if act.duration != nil, !anim.finished, !(moving && (act == .stretch || act == .wake) && dist > 70 * k) { }
-        else if scrollIdle < 0.32, abs(m.scroll) > 0 || act == .roll { if act != .roll { cue = .roll }; anim.play(.roll) }
         else if moving {
             if act == .sleep, anim.t > 3, dist < 90 * k { anim.play(.wake) }
             else { anim.play(unit > (act == .run ? 190 : 260) ? .run : .walk) }
         }
-        else if m.busy { anim.play(.loading) }
+        else if m.busy && anim.animal != .vader && anim.animal != .godzilla { anim.play(.loading) }
         else if act == .sleep, idle < 0.1 { anim.play(.wake) }
         else if idle > (toy == .none ? 40 : 80), allowSleep { anim.play(.sleep) }
         else if toy != .none, calm > playFrom {
@@ -136,8 +137,9 @@ final class Follower {
         else { anim.play(.idle) }
 
         anim.gait = anim.act == .run ? Float(min(3.4, max(2, unit / 120))) : Float(min(2.6, max(1.1, unit / 55)))
-        if m.scroll != 0 { anim.rollSpeed = max(4, min(16, Float(abs(m.scroll)) * 1.1 + 4)) * (m.scroll > 0 ? -1 : 1) }
+        if m.scroll != 0 { anim.rollSpeed = max(10, min(18, Float(abs(m.scroll)) * 1.1 + 8)) * (m.scroll > 0 ? -1 : 1) }
         anim.step(Float(dt))
     }
     func jump(to p: CGPoint) { pos = p; last = p }
 }
+

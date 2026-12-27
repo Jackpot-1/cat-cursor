@@ -82,6 +82,7 @@ sealed class Animator
 
     public Animal animal = Animal.cat;
     bool IsTap => act == Act.leftPaw || act == Act.rightPaw || act == Act.bothPaws;
+    public float AttackDirection => act == Act.rightPaw ? -1f : 1f;
     public float AttackAge => IsTap || (act == Act.meow && animal == Animal.godzilla) ? t : -1;
     float? ActionDuration => AttackAge >= 0 && animal == Animal.godzilla ? 1.18f : IsTap && animal == Animal.vader ? 0.72f : act.Duration();
     public bool finished => ActionDuration is float d && t >= d;
@@ -287,3 +288,4 @@ sealed class Animator
         p.fl = new V3(35, 6, 5); p.fr = new V3(35, -6, 5); p.tailUp = 1.2f; p.tailCurl = 0.1f;
     }
 }
+

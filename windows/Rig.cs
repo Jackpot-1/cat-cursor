@@ -40,9 +40,9 @@ sealed class Rig
     readonly float pivot; readonly Pose pose; readonly float ch, sh, cx, sx, cy, sy; readonly bool rolling;
     V3 F, L, U; float hs;
 
-    Rig(Pose p, float heading, bool clam = false)
+    Rig(Pose p, float heading, Animal animal)
     {
-        pivot = clam ? 17 : 23; pose = p; ch = cos(heading); sh = sin(heading); cx = cos(p.rollX); sx = sin(p.rollX); cy = cos(p.rollY); sy = sin(p.rollY);
+        pivot = animal == Animal.clam ? 17 : (animal == Animal.vader || animal == Animal.godzilla) ? 44 : 23; pose = p; ch = cos(heading); sh = sin(heading); cx = cos(p.rollX); sx = sin(p.rollX); cy = cos(p.rollY); sy = sin(p.rollY);
         rolling = abs(p.rollX) > 0.01f || abs(p.rollY) > 0.01f;
     }
     V3 Rot(V3 v) { if (!rolling) return v; var a = new V3(v.x * cy + v.z * sy, v.y, -v.x * sy + v.z * cy); return new V3(a.x, a.y * cx - a.z * sx, a.y * sx + a.z * cx); }
@@ -72,9 +72,9 @@ sealed class Rig
         o.bones.Add(new[] { Flat(root), Flat(knee), Flat(paw), Flat(foot) });
     }
 
-    public static RigFrame Build(Pose pose, Style s, float heading, EyeMode eyes, float spinner, float time, float shadow = 1, float attackAge = -1) {
+    public static RigFrame Build(Pose pose, Style s, float heading, EyeMode eyes, float spinner, float time, float shadow = 1, float attackAge = -1, float attackDirection = 1) {
         if (s.animal == Animal.hedgehog) { pose.hip.z *= 0.82f; pose.chest.z *= 0.82f; pose.head.z *= 0.79f; }
-        return new Rig(pose, heading, s.animal == Animal.clam).Run(s, eyes, spinner, time, shadow, attackAge);
+        return new Rig(pose, heading, s.animal).Run(s, eyes, spinner, time, shadow, attackAge, attackDirection);
     }
 
     // The two shell fans share a hinge; the existing spring poses provide bounce and roll.
@@ -115,14 +115,15 @@ sealed class Rig
         return o;
     }
 
-    RigFrame Monster(Style s, EyeMode eyes, float spinner, float time, float shadow, float attackAge)
+    RigFrame Monster(Style s, EyeMode eyes, float spinner, float time, float shadow, float attackAge, float attackDirection)
     {
         bool dino = s.animal == Animal.godzilla;
         float Ramp(float x) { float k = clamp01(x); return k * k * (3 - 2 * k); }
-        float age = attackAge, charge = age >= 0 ? Ramp(age / 0.32f) * (1 - Ramp((age - 0.39f) / 0.16f)) : 0;
-        float blast = age >= 0 ? Ramp((age - 0.30f) / 0.10f) * (1 - Ramp((age - 0.86f) / 0.24f)) : 0;
-        float jaw = age >= 0 ? Ramp((age - 0.18f) / 0.19f) * (1 - Ramp((age - 0.93f) / 0.22f)) : 0;
-        float swing = age >= 0 ? sin(PI * Ramp(age / 0.68f)) : 0;
+        float age = attackAge, charge = age >= 0 ? (1 - Ramp(age / 0.12f)) : 0;
+        float blast = age >= 0 ? (1 - Ramp((age - 0.76f) / 0.20f)) : 0;
+        float jaw = age >= 0 ? (0.75f + 0.25f * Ramp(age / 0.045f)) * (1 - Ramp((age - 0.84f) / 0.22f)) : 0;
+        float swing = age >= 0 ? Ramp(age / 0.055f) * (1 - Ramp((age - 0.40f) / 0.31f)) : 0;
+        float sweep = age >= 0 ? attackDirection * (1 - 2 * Ramp((age - 0.055f) / 0.32f)) * swing : 0;
         float recoil = dino ? blast * (1 + 0.22f * sin(time * 48)) : 0;
         float crouch = (pose.hip.z - 33) * 0.65f - (dino ? charge * 4 : 0);
         var waist = new V3(-5, 0, 31 + crouch); var shoulders = new V3(2 - charge * (dino ? 5 : 0) - recoil * 3, 0, 55 + crouch + (dino ? charge * 3 : 0));
@@ -143,6 +144,7 @@ sealed class Rig
             Add(foot, 6.5f, foot + new V3(dino ? 8 : 5, 0, 0), 5, Part.figure, 2);
             var shoulder = shoulders + new V3(0, side * 12, -1);
             var palm = shoulders + new V3(8 + (fore.x - 13) * 0.48f + (dino ? -charge * 6 + blast * 5 : side < 0 ? 9 * swing : 0), side * (15 + (dino ? jaw * 4 : 0)), -14 + (fore.z - 5) * 0.65f + (dino ? charge * 5 : side < 0 ? 6 * swing : 0));
+            if (!dino && side < 0) palm += new V3(5 * swing, (18 + 15 * sweep) * swing, 5 * swing);
             var elbow = V3.Mix(shoulder, palm, 0.5f) - new V3(4, 0, 1);
             Add(shoulder, 6.5f, elbow, 4.8f, Part.figure, 3); Add(elbow, 4.8f, palm, 5, Part.figure, 3);
             if (dino) { for (int toe = -1; toe <= 1; toe++) Add(palm + new V3(2, toe * 2.8f, 0), 1.2f, palm + new V3(5, toe * 2.8f, -1), 0.6f, Part.white, 0); }
@@ -172,10 +174,10 @@ sealed class Rig
                 if (i < 7) Add(last + new V3(0, 0, 5), 3.4f * (1 - k), last + new V3(-3, 0, 13 * (1 - k)), 0.5f, Part.chargedFin, 0, t0: max(blast, charge * Ramp(age * 5 - (1 - k))), t1: max(blast, charge * Ramp(age * 5 - (1 - k))));
                 last = next; tailPts.Add(Flat(last));
             }
-            o.bones.Add(tailPts.ToArray()); var emitter = Hm(20, 0, -9 - jaw * 2); var beamDir = (F - U * (0.18f + 0.12f * jaw)).Unit;
+            o.bones.Add(tailPts.ToArray()); var emitter = Hm(25, 0, -9 - jaw * 4); var beamDir = (F - U * (0.18f + 0.12f * jaw)).Unit;
             o.attackBase = Flat(emitter); var dir = ViewDir(beamDir); o.attackDir = new V2(dir.x, dir.y);
             if (blast > 0.01f) {
-                float reach = 95 * Ramp((age - 0.30f) / 0.14f), r = (2.8f + 1.0f * sin(time * 42)) * (0.35f + 0.65f * blast);
+                float reach = 95 * (0.85f + 0.15f * Ramp(age / 0.045f)), r = (2.8f + 1.0f * sin(time * 42)) * (0.35f + 0.65f * blast);
                 var start = Flat(emitter); var next = Flat(emitter + beamDir); var q = new V2(next.x - start.x, next.y - start.y);
                 if (q.x > 0.001f) reach = min(reach, (CanvasW - 13 - start.x) / q.x);
                 if (q.x < -0.001f) reach = min(reach, (13 - start.x) / q.x);
@@ -198,11 +200,10 @@ sealed class Rig
                 Add(Hm(15, side * 6.5f, 8), 3.5f * hs, Hm(16.2f, 0, 4), 2.2f * hs, Part.helmet, 2);
             }
             for (int side = -1; side <= 1; side++) Add(shoulders + new V3(-8, side * 9, 0), 7, waist + new V3(-14, side * 13, -17 + sin(time * 5 + side) * 2), 8, Part.panel, 3);
-            var chest = shoulders + new V3(13, 0, -10);
-            Add(chest + new V3(0, 0, -4), 5.5f, chest + new V3(0, 0, 4), 5.5f, Part.trim, 0);
-            for (int j = -1; j <= 1; j++) Add(chest + new V3(4, j * 3, 1), 1.2f, chest + new V3(4, j * 3, 3), 1.2f, j == 0 ? Part.white : Part.energy, 0);
-            float angle = -0.38f + swing * 2.0f;
-            var bladeDir = new V3(sin(angle), -0.32f + swing * 0.95f, cos(angle)).Unit;
+            var chest = shoulders + new V3(9.8f, 0, -10);
+            for (int j = -2; j <= 2; j++) Add(chest + new V3(0, j * 1.85f, -3), 2.0f, chest + new V3(0, j * 1.85f, 3), 2.0f, Part.trim, 0);
+            for (int j = -1; j <= 1; j++) Add(chest + new V3(1.7f, j * 2.5f, 0), 0.85f, chest + new V3(1.7f, j * 2.5f, 2), 0.85f, j == 0 ? Part.white : Part.energy, 0);
+            var bladeDir = new V3(-0.28f + 0.95f * swing, -0.30f * (1 - swing) + 1.65f * sweep, 1 - 0.78f * swing).Unit;
             var hilt = hand + bladeDir * 3;
             Add(hand - bladeDir * 4, 2.1f, hilt + bladeDir * 3, 2.1f, Part.trim, 0);
             var emitter = hilt + bladeDir * 3;
@@ -219,10 +220,10 @@ sealed class Rig
         return o;
     }
 
-    RigFrame Run(Style s, EyeMode eyes, float spinner, float time, float shadow, float attackAge)
+    RigFrame Run(Style s, EyeMode eyes, float spinner, float time, float shadow, float attackAge, float attackDirection)
     {
         if (s.animal == Animal.clam) return Clam(s, eyes, spinner, time, shadow, attackAge);
-        if (s.animal == Animal.godzilla || s.animal == Animal.vader) return Monster(s, eyes, spinner, time, shadow, attackAge);
+        if (s.animal == Animal.godzilla || s.animal == Animal.vader) return Monster(s, eyes, spinner, time, shadow, attackAge, attackDirection);
         // Torso
         var axis = (pose.chest - pose.hip).Unit;
         var dorsal = (new V3(-axis.z, 0, axis.x) + new V3(0, 0, 0.001f)).Unit;
@@ -372,3 +373,4 @@ sealed class Rig
         return o;
     }
 }
+

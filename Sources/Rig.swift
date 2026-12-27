@@ -33,7 +33,7 @@ struct RigFrame {
 
 func projectGround(_ x: Float, _ y: Float) -> V2 { V2(x, y * camS) }
 
-func buildRig(_ pose: Pose, style s: Style, heading: Float, eyes: EyeMode, spinner: Float, time: Float, shadow: Float = 1, wind: Float = 0, attackAge: Float = -1) -> RigFrame {
+func buildRig(_ pose: Pose, style s: Style, heading: Float, eyes: EyeMode, spinner: Float, time: Float, shadow: Float = 1, wind: Float = 0, attackAge: Float = -1, attackDirection: Float = 1) -> RigFrame {
     var pose = pose
     if s.animal == .hedgehog {
         pose.hip.z *= 0.82; pose.chest.z *= 0.82; pose.head.z *= 0.79
@@ -41,7 +41,7 @@ func buildRig(_ pose: Pose, style s: Style, heading: Float, eyes: EyeMode, spinn
     var out = RigFrame()
     let ch = cos(heading), sh = sin(heading)
     let cx = cos(pose.rollX), sx = sin(pose.rollX), cy = cos(pose.rollY), sy = sin(pose.rollY)
-    let pivot: Float = s.animal == .clam ? 17 : 23
+    let pivot: Float = s.animal == .clam ? 17 : (s.animal == .vader || s.animal == .godzilla) ? 44 : 23
     let rolling = abs(pose.rollX) > 0.01 || abs(pose.rollY) > 0.01
 
     func rot(_ v: V3) -> V3 {
@@ -117,10 +117,11 @@ func buildRig(_ pose: Pose, style s: Style, heading: Float, eyes: EyeMode, spinn
         let dino = s.animal == .godzilla
         func ramp(_ x: Float) -> Float { let k = max(0, min(1, x)); return k * k * (3 - 2 * k) }
         let age = attackAge
-        let charge: Float = age >= 0 ? ramp(age / 0.32) * (1 - ramp((age - 0.39) / 0.16)) : 0
-        let blast: Float = age >= 0 ? ramp((age - 0.30) / 0.10) * (1 - ramp((age - 0.86) / 0.24)) : 0
-        let jaw: Float = age >= 0 ? ramp((age - 0.18) / 0.19) * (1 - ramp((age - 0.93) / 0.22)) : 0
-        let swing: Float = age >= 0 ? sin(.pi * ramp(age / 0.68)) : 0
+        let charge: Float = age >= 0 ? (1 - ramp(age / 0.12)) : 0
+        let blast: Float = age >= 0 ? (1 - ramp((age - 0.76) / 0.20)) : 0
+        let jaw: Float = age >= 0 ? (0.75 + 0.25 * ramp(age / 0.045)) * (1 - ramp((age - 0.84) / 0.22)) : 0
+        let swing: Float = age >= 0 ? ramp(age / 0.055) * (1 - ramp((age - 0.40) / 0.31)) : 0
+        let sweep: Float = age >= 0 ? attackDirection * (1 - 2 * ramp((age - 0.055) / 0.32)) * swing : 0
         let recoil = dino ? blast * (1 + 0.22 * sin(time * 48)) : 0
         let crouch = (pose.hip.z - 33) * 0.65 - (dino ? charge * 4 : 0)
         let waist = V3(-5, 0, 31 + crouch)
@@ -145,7 +146,8 @@ func buildRig(_ pose: Pose, style s: Style, heading: Float, eyes: EyeMode, spinn
             let shoulder = shoulders + V3(0, side * 12, -1)
             let attackX: Float = dino ? -charge * 6 + blast * 5 : (side < 0 ? 9 * swing : 0)
             let attackZ: Float = dino ? charge * 5 : (side < 0 ? 6 * swing : 0)
-            let palm = shoulders + V3(8 + (fore.x - 13) * 0.48 + attackX, side * (15 + (dino ? jaw * 4 : 0)), -14 + (fore.z - 5) * 0.65 + attackZ)
+            var palm = shoulders + V3(8 + (fore.x - 13) * 0.48 + attackX, side * (15 + (dino ? jaw * 4 : 0)), -14 + (fore.z - 5) * 0.65 + attackZ)
+            if !dino && side < 0 { palm += V3(5 * swing, (18 + 15 * sweep) * swing, 5 * swing) }
             let elbow = simd_mix(shoulder, palm, V3(repeating: 0.5)) - V3(4, 0, 1)
             add(shoulder, 6.5, elbow, 4.8, .figure, k: 3)
             add(elbow, 4.8, palm, 5, .figure, k: 3)
@@ -186,11 +188,11 @@ func buildRig(_ pose: Pose, style s: Style, heading: Float, eyes: EyeMode, spinn
                 last = next; tailPts.append(flat(last))
             }
             out.bones.append(tailPts)
-            let emitter = H(20, 0, -9 - jaw * 2)
+            let emitter = H(25, 0, -9 - jaw * 4)
             let beamDir = simd_normalize(F - U * (0.18 + 0.12 * jaw))
             out.attackBase = flat(emitter); let dir = viewDir(beamDir); out.attackDir = V2(dir.x, dir.y)
             if blast > 0.01 {
-                var reach = 95 * ramp((age - 0.30) / 0.14)
+                var reach = 95 * (0.85 + 0.15 * ramp(age / 0.045))
                 let q = flat(emitter + beamDir) - flat(emitter), start = flat(emitter)
                 if q.x > 0.001 { reach = min(reach, (canvasW - 13 - start.x) / q.x) }
                 if q.x < -0.001 { reach = min(reach, (13 - start.x) / q.x) }
@@ -220,12 +222,11 @@ func buildRig(_ pose: Pose, style s: Style, heading: Float, eyes: EyeMode, spinn
                 let y = Float(side)
                 add(shoulders + V3(-8, y * 9, 0), 7, waist + V3(-14, y * 13, -17 + sin(time * 5 + y) * 2), 8, .panel, k: 3)
             }
-            let chest = shoulders + V3(13, 0, -10)
-            add(chest + V3(0, 0, -4), 5.5, chest + V3(0, 0, 4), 5.5, .trim, k: 0)
-            for j in -1...1 { add(chest + V3(4, Float(j) * 3, 1), 1.2, chest + V3(4, Float(j) * 3, 3), 1.2, j == 0 ? .white : .energy, k: 0) }
+            let chest = shoulders + V3(9.8, 0, -10)
+            for j in -2...2 { add(chest + V3(0, Float(j) * 1.85, -3), 2, chest + V3(0, Float(j) * 1.85, 3), 2, .trim, k: 0) }
+            for j in -1...1 { add(chest + V3(1.7, Float(j) * 2.5, 0), 0.85, chest + V3(1.7, Float(j) * 2.5, 2), 0.85, j == 0 ? .white : .energy, k: 0) }
             // Hilt and blade share a 3D direction, with depth-tested occlusion.
-            let angle = -0.38 + swing * 2.0
-            let bladeDir = simd_normalize(V3(sin(angle), -0.32 + swing * 0.95, cos(angle)))
+            let bladeDir = simd_normalize(V3(-0.28 + 0.95 * swing, -0.30 * (1 - swing) + 1.65 * sweep, 1 - 0.78 * swing))
             let hilt = hand + bladeDir * 3
             add(hand - bladeDir * 4, 2.1, hilt + bladeDir * 3, 2.1, .trim, k: 0)
             let emitter = hilt + bladeDir * 3
@@ -431,3 +432,4 @@ enum NSColorCache {
         let c = NSColor(hex: h).rgba; map[h] = c; return c
     }
 }
+

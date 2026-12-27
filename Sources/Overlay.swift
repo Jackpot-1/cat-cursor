@@ -58,6 +58,7 @@ final class Overlay: NSObject {
     private var link: CADisplayLink?, before: CFTimeInterval = 0, slow: Double = 0, tick = 0
     private var counts: [UInt32] = [0, 0, 0], keys: UInt32 = 0, typingHidden = false, fade: CGFloat = 1
     private var typingUntil: Double = 0
+    private var scrollCount: UInt32 = 0, lastScroll: CGFloat = 1
     private var scroll: CGFloat = 0, monitors: [Any] = [], volume: Float?, volumeEvent: Float?, busyUntil: CFTimeInterval = 0, menuOpen = false, observers: [NSObjectProtocol] = []
     private var arrowSig = "", glyphSig = ""
     let yarn = Yarn(), power = PowerLayer()
@@ -80,11 +81,14 @@ final class Overlay: NSObject {
     func start() {
         guard !running else { return }
         running = true; before = 0
-        counts = readCounts(); keys = CGEventSource.counterForEventType(.combinedSessionState, eventType: .keyDown)
+        counts = readCounts(); scrollCount = CGEventSource.counterForEventType(.combinedSessionState, eventType: .scrollWheel); keys = CGEventSource.counterForEventType(.combinedSessionState, eventType: .keyDown)
         volume = SystemVolume.read(); arrowSig = Self.signature(NSCursor.arrow)
         follower.jump(to: CGPoint(x: NSEvent.mouseLocation.x + 60, y: NSEvent.mouseLocation.y + 30))
         win.orderFrontRegardless(); dotWin.orderFrontRegardless()
-        let onScroll: (NSEvent) -> Void = { [weak self] e in self?.scroll += e.scrollingDeltaY == 0 ? e.scrollingDeltaX : e.scrollingDeltaY }
+        let onScroll: (NSEvent) -> Void = { [weak self] e in
+            let d = e.scrollingDeltaY == 0 ? e.scrollingDeltaX : e.scrollingDeltaY
+            if d != 0 { self?.scroll += d; self?.lastScroll = d }
+        }
         if let g = NSEvent.addGlobalMonitorForEvents(matching: .scrollWheel, handler: onScroll) { monitors.append(g) }
         if let l = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel, handler: { onScroll($0); return $0 }) { monitors.append(l) }
         let nc = NSWorkspace.shared.notificationCenter
@@ -115,7 +119,9 @@ final class Overlay: NSObject {
         let b = NSEvent.pressedMouseButtons; m.left = b & 1 != 0; m.right = b & 2 != 0; m.other = b & 4 != 0
         let c = readCounts()
         m.leftClicks = Int(c[0] &- counts[0]); m.rightClicks = Int(c[1] &- counts[1]); m.otherClicks = Int(c[2] &- counts[2]); counts = c
-        m.scroll = scroll; scroll = 0; m.volume = volumeEvent; volumeEvent = nil
+        let sc = CGEventSource.counterForEventType(.combinedSessionState, eventType: .scrollWheel)
+        m.scroll = scroll != 0 ? scroll : (sc != scrollCount ? (lastScroll < 0 ? -4 : 4) : 0)
+        scrollCount = sc; scroll = 0; m.volume = volumeEvent; volumeEvent = nil
         m.busy = CACurrentMediaTime() < busyUntil; m.small = menuOpen
         m.typed = CGEventSource.counterForEventType(.combinedSessionState, eventType: .keyDown) != keys
         return m
@@ -161,7 +167,7 @@ final class Overlay: NSObject {
         // Step aside while typing, like the normal pointer does.
         let kc = CGEventSource.counterForEventType(.combinedSessionState, eventType: .keyDown)
         if kc != keys { keys = kc; if model.hideTyping, script == nil, follower.idle > 0.3 { typingUntil = now + 0.8 } }
-        if follower.idle < 0.05 || !model.hideTyping { typingUntil = 0 }
+        if follower.idle < 0.05 || follower.anim.act == .roll || !model.hideTyping { typingUntil = 0 }
         typingHidden = model.hideTyping && now < typingUntil
         fade += ((typingHidden ? 0.55 : 1) - fade) * CGFloat(1 - exp(-10 * dt))
         win.alphaValue = fade * CGFloat(model.opacity)
@@ -261,3 +267,4 @@ final class YarnView: NSView {
         }
     }
 }
+

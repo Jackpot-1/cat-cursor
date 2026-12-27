@@ -8,8 +8,9 @@ using System.Windows.Forms;
 /// A see-through window that always stays on top.
 class Layer : NativeWindow, IDisposable
 {
-    Surface s;
-    public Layer(bool clickable) => CreateHandle(new CreateParams { Caption = "Cat Cursor layer", Style = unchecked((int)0x80000000), ExStyle = 0x80000 | 0x8 | 0x80 | 0x08000000 | (clickable ? 0 : 0x20) });
+    Surface s; readonly bool clickable;
+    public Layer(bool clickable) { this.clickable = clickable; CreateHandle(new CreateParams { Caption = "Cat Cursor layer", Style = unchecked((int)0x80000000), ExStyle = 0x80000 | 0x8 | 0x80 | 0x08000000 | (clickable ? 0 : 0x20) }); }
+    protected override void WndProc(ref Message m) { if (!clickable && m.Msg == 0x84) { m.Result = (IntPtr)(-1); return; } if (!clickable && m.Msg == 0x21) { m.Result = (IntPtr)3; return; } base.WndProc(ref m); }
     public Surface Canvas(int w, int h) { if (s == null || s.w != w || s.h != h) { s?.Dispose(); s = new Surface(w, h); } return s; }
     public void Present(int x, int y, double alpha)
     {
@@ -55,11 +56,11 @@ sealed class WheelListener : IDisposable
 {
     readonly Thread thread;
     readonly ManualResetEventSlim ready = new ManualResetEventSlim(false);
-    readonly Native.MouseHook callback;
-    IntPtr hook; uint threadId; int pending;
+    readonly Native.MouseHook callback; readonly Native.WinEventHook scrollEvent;
+    IntPtr hook, scrollHook, valueHook; uint threadId; int pending, lastDelta, fallback, lastWheelTick;
     public WheelListener()
     {
-        callback = OnMouse;
+        callback = OnMouse; scrollEvent = OnScrollEvent;
         thread = new Thread(Run) { IsBackground = true, Name = "cat wheel" };
         thread.Start(); ready.Wait();
     }
@@ -70,9 +71,13 @@ sealed class WheelListener : IDisposable
             threadId = Native.GetCurrentThreadId();
             Native.PeekMessage(out _, IntPtr.Zero, 0, 0, 0); // create the thread's message queue
             hook = Native.SetWindowsHookEx(14, callback, Native.GetModuleHandle(null), 0);
+            // Precision touchpads can scroll native controls directly, bypassing wheel messages.
+            // Observe only scrollbar accessibility events; do not consume or inject input.
+            scrollHook = Native.SetWinEventHook(0x12, 0x13, IntPtr.Zero, scrollEvent, 0, 0, 2);
+            valueHook = Native.SetWinEventHook(0x800E, 0x800E, IntPtr.Zero, scrollEvent, 0, 0, 2);
         }
         finally { ready.Set(); }
-        if (hook == IntPtr.Zero) return; // raw input remains available
+        if (hook == IntPtr.Zero && scrollHook == IntPtr.Zero && valueHook == IntPtr.Zero) return; // raw input remains available
         try
         {
             while (Native.GetMessage(out var msg, IntPtr.Zero, 0, 0) > 0)
@@ -80,7 +85,7 @@ sealed class WheelListener : IDisposable
                 Native.TranslateMessage(ref msg); Native.DispatchMessage(ref msg);
             }
         }
-        finally { Native.UnhookWindowsHookEx(hook); hook = IntPtr.Zero; }
+        finally { if (hook != IntPtr.Zero) Native.UnhookWindowsHookEx(hook); if (scrollHook != IntPtr.Zero) Native.UnhookWinEvent(scrollHook); if (valueHook != IntPtr.Zero) Native.UnhookWinEvent(valueHook); hook = IntPtr.Zero; }
     }
     IntPtr OnMouse(int code, IntPtr message, IntPtr data)
     {
@@ -88,11 +93,23 @@ sealed class WheelListener : IDisposable
         {
             // MSLLHOOKSTRUCT.mouseData follows POINT (two 32-bit coordinates).
             short delta = unchecked((short)(System.Runtime.InteropServices.Marshal.ReadInt32(data, 8) >> 16));
-            Interlocked.Add(ref pending, delta);
+            if (delta != 0) { Interlocked.Add(ref pending, delta); Volatile.Write(ref lastDelta, delta); Volatile.Write(ref lastWheelTick, Environment.TickCount); }
         }
         return Native.CallNextHookEx(IntPtr.Zero, code, message, data);
     }
-    public double Drain() => Interlocked.Exchange(ref pending, 0) / 120.0 * 6;
+    void OnScrollEvent(IntPtr h, uint type, IntPtr hwnd, int obj, int child, uint thread, uint time)
+    {
+        if (hwnd != IntPtr.Zero && (type == 0x12 || (type == 0x800E && (obj == -5 || obj == -6))))
+            Interlocked.Exchange(ref fallback, 1);
+    }
+    public double Drain()
+    {
+        int delta = Interlocked.Exchange(ref pending, 0), tick = Volatile.Read(ref lastWheelTick), accessibility = Interlocked.Exchange(ref fallback, 0);
+        if (delta != 0) return delta / 120.0 * 6;
+        // No false double count when the same scroll generated wheel and scrollbar events.
+        if (accessibility != 0 && (tick == 0 || unchecked(Environment.TickCount - tick) > 170)) return Volatile.Read(ref lastDelta) < 0 ? -6 : 6;
+        return 0;
+    }
     public void Dispose()
     {
         if (thread.IsAlive) { Native.PostThreadMessage(threadId, 0x12, IntPtr.Zero, IntPtr.Zero); thread.Join(); }
@@ -146,7 +163,7 @@ sealed class Overlay
                     slow = 0; swapped = Native.GetSystemMetrics(23) != 0;
                     double s2 = Native.Scale(at); if (s2 != S) { follower.jump(new P2(follower.pos.x * S / s2, follower.pos.y * S / s2)); S = s2; }     // moved to a screen with another zoom level
                     var v = SystemVolume.Read(); if (v is float a && volume is float b && Math.Abs(a - b) > 0.004f) said = a; volume = v;
-                    busy = known && (ci.cursor == SystemPointer.Starting || ci.cursor == SystemPointer.Wait);
+                    busy = !model.set.hidePointer && known && (ci.cursor == SystemPointer.Starting || ci.cursor == SystemPointer.Wait);
                     var gt = new Native.GUITHREAD { size = System.Runtime.InteropServices.Marshal.SizeOf(typeof(Native.GUITHREAD)) };
                     menu = Native.GetGUIThreadInfo(0, ref gt) && (gt.flags & 0x14) != 0;
                     away = script == null && Native.SHQueryUserNotificationState(out int q) == 0 && q == 3;       // a full-screen game
@@ -175,8 +192,8 @@ sealed class Overlay
                 double k = model.set.size / 100; follower.size = k; follower.allowSleep = model.set.naps; follower.toy = Toys.Read(model.set.toy); follower.anim.animal = model.Current.animal;
                 var was = follower.pos; follower.step(dt, m);
                 if (script == null && follower.cue is Act cue) model.Sound(cue);
-                if (mouseChanged || follower.idle < 0.05 || deaf || !model.set.hideTyping) typingLeft = 0;
-                typing = model.set.hideTyping && typingLeft > 0;
+                if (mouseChanged || follower.idle < 0.05 || follower.anim.act == Act.roll || deaf || !model.set.hideTyping) typingLeft = 0;
+                typing = model.set.hideTyping && typingLeft > 0 && follower.anim.act != Act.roll;
 
                 // The arrow becomes the dot. Asked again now and then, because Windows reloads its pointers when the theme changes.
                 string want = script != null || !model.set.hidePointer || away ? "own" : (model.set.showDot ? "dot" : "none") + S;
@@ -271,3 +288,4 @@ sealed class Yarn
         win.Present((int)(x - n / 2.0), (int)(y - n / 2.0), 1);
     }
 }
+

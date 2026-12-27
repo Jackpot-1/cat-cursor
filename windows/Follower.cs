@@ -102,15 +102,17 @@ sealed class Follower
         bool moving = unit > 26 || err > 9 * k;
         void Hit(Act a) { anim.play(a, true); cue = a; }
         bool attacking = (anim.animal == Animal.godzilla || anim.animal == Animal.vader) && anim.AttackAge >= 0 && !anim.finished;
-        if (shake is Act s)
+        if (m.scroll == 0 && shake is Act s)
         {
             if (s == Act.fall) { anim.heading = cos(anim.heading) <= 0 ? -2.75f : -0.4f; wanted = anim.heading; }
             Hit(s);
         }
-        else if (attacking && m.leftClicks + m.rightClicks + m.otherClicks > 0) { /* finish before retriggering */ }
+        else if (m.scroll != 0) { if (act != Act.roll) cue = Act.roll; anim.play(Act.roll); }
+        else if (attacking) { /* let the attack finish even while the pointer moves */ }
         else if (m.leftClicks > 0) Hit(Act.leftPaw);
         else if (m.rightClicks > 0) Hit(Act.rightPaw);
         else if (m.otherClicks > 0) Hit(Act.bothPaws);
+        else if (act == Act.roll && scrollIdle < 0.72) { }
         else if (dragging) anim.play(Act.drag);
         else if (m.volume is float v)
         {
@@ -118,13 +120,12 @@ sealed class Follower
             if (again) anim.step(0.13f);        // already talking: skip the pop-in
         }
         else if (act.Duration() != null && !anim.finished && !(moving && (act == Act.stretch || act == Act.wake) && dist > 70 * k)) { }
-        else if (scrollIdle < 0.32 && (Math.Abs(m.scroll) > 0 || act == Act.roll)) { if (act != Act.roll) cue = Act.roll; anim.play(Act.roll); }
         else if (moving)
         {
             if (act == Act.sleep && anim.t > 3 && dist < 90 * k) anim.play(Act.wake);
             else anim.play(unit > (act == Act.run ? 190 : 260) ? Act.run : Act.walk);
         }
-        else if (m.busy) anim.play(Act.loading);
+        else if (m.busy && anim.animal != Animal.vader && anim.animal != Animal.godzilla) anim.play(Act.loading);
         else if (act == Act.sleep && idle < 0.1) anim.play(Act.wake);
         else if (idle > (toy == Plaything.none ? 40 : 80) && allowSleep) anim.play(Act.sleep);
         else if (toy != Plaything.none && calm > playFrom)
@@ -136,8 +137,9 @@ sealed class Follower
         else anim.play(Act.idle);
 
         anim.gait = anim.act == Act.run ? (float)Math.Min(3.4, Math.Max(2, unit / 120)) : (float)Math.Min(2.6, Math.Max(1.1, unit / 55));
-        if (m.scroll != 0) anim.rollSpeed = clamp((float)Math.Abs(m.scroll) * 1.1f + 4, 4, 16) * (m.scroll > 0 ? -1 : 1);
+        if (m.scroll != 0) anim.rollSpeed = clamp((float)Math.Abs(m.scroll) * 1.1f + 8, 10, 18) * (m.scroll > 0 ? -1 : 1);
         anim.step((float)dt);
     }
     public void jump(P2 p) { pos = p; last = p; trail = null; }
 }
+

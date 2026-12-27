@@ -97,15 +97,24 @@ static class SelfTest
             var anim = new Animator { animal = character.animal }; anim.play(Act.leftPaw); anim.held = true;
             for (int i = 0; i < 36; i++) anim.step(1 / 60f);
             Check(character.id + " attack progresses with button held", anim.t > 0.50f && !anim.finished);
-            foreach (float age in new[] { -1f, 0.2f, 0.6f, 1.18f })
+            foreach (float age in new[] { -1f, 0f, 0.2f, 0.6f, 1.18f })
             foreach (float heading in new[] { -2.4f, -1.57f, 0, 1.57f })
             {
                 var rig = Rig.Build(anim.pose, character, heading, EyeMode.open, -1, 0.6f, attackAge: age);
                 var weapons = rig.prims.Where(p => p.info.x == (int)Part.weapon).ToArray();
-                bool expected = character.animal == Animal.vader || age == 0.6f;
+                bool expected = character.animal == Animal.vader || (age >= 0 && age <= 0.76f);
                 Check(character.id + " " + age + " " + heading + " weapon phase", weapons.Length == (expected ? 1 : 0) && rig.prims.Count < 100 && weapons.All(p => !float.IsNaN(p.a.z) && !float.IsInfinity(p.a.z) && !float.IsNaN(p.b.z) && !float.IsInfinity(p.b.z)));
             }
         }
+        // Single scroll pulses interrupt held taps and give a complete visible turn.
+        f = Fresh(); var hit = At(500, 500); hit.left = true; hit.leftClicks = 1; f.step(1 / 60.0, hit);
+        var scroll = At(500, 500); scroll.scroll = 0.15; f.step(1 / 60.0, scroll);
+        Go(0.65, f, (t, i) => At(500, 500));
+        Check("single scroll overrides a tap and completes a flip", f.anim.act == Act.roll && Math.Abs(f.anim.rollAngle) >= 2 * Math.PI);
+        var vader = Style.Builtins.First(x => x.animal == Animal.vader); var va = new Animator { animal = Animal.vader };
+        var leftBlade = Rig.Build(va.pose, vader, -1.57f, EyeMode.open, -1, 0.09f, attackAge: 0.09f, attackDirection: 1);
+        var rightBlade = Rig.Build(va.pose, vader, -1.57f, EyeMode.open, -1, 0.09f, attackAge: 0.09f, attackDirection: -1);
+        Check("Vader swipes in both directions", leftBlade.attackDir.x * rightBlade.attackDir.x < 0);
         var js = new System.Web.Script.Serialization.JavaScriptSerializer(); int lost = 0;
         for (int i = 0; i < 200; i++) { var r = Style.Surprise(); if (Style.FromJson(js.Deserialize<Dictionary<string, object>>(js.Serialize(r.ToJson()))).Key != r.Key) lost++; } Check("styles survive saving", lost == 0, lost);
         var mac = Style.FromJson(js.Deserialize<Dictionary<string, object>>("{\"id\":\"X\",\"name\":\"From a Mac\",\"animal\":\"fox\",\"pattern\":2,\"accessory\":\"bow\",\"fluff\":2.4000000953674316,\"nose\":true,\"emoji\":\"\U0001F438\"}")); Check("opens a style made on a Mac", mac.animal == Animal.fox && mac.pattern == Pattern.tuxedo && mac.accessory == Accessory.bow && mac.nose);
@@ -231,3 +240,4 @@ static class SelfTest
         step = "closing"; s.Close(); Wait(0.2); Check("closes", bad == null, bad); File.WriteAllText(Path.Combine(dir, "studio.txt"), log.ToString()); return ok;
     }
 }
+

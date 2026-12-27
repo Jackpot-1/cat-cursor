@@ -162,8 +162,8 @@ static float4 shade(float2 at, constant U &u, constant Prim *pr) {
     else if (part == 20) col = float3(.075,.023,.032);
     else if (part == 21) {
         float light = max(0.0,dot(nrm,normalize(float3(-.4,.65,.8))));
-        float highlight = pow(light,16.0)*.20 + pow(light,4.0)*.075;
-        col = u.fur.rgb * (.62 + .55*light) + float3(highlight,highlight,highlight);
+        // Matte helmet: diffuse shading only, no specular highlight.
+        col = u.fur.rgb * (.68 + .70*light);
     }
     else if (part == 22) col = mix(u.fur.rgb * .76, u.acc.rgb, .23 + .77*T);
     else if (part == 23) {
@@ -176,7 +176,7 @@ static float4 shade(float2 at, constant U &u, constant Prim *pr) {
         if (front > 0) {
             float lens = length(float2((lx-.36)/.29,(uy-.08-.16*(lx-.36))/.16))-1;
             col = mix(col,float3(.31,.34,.38),cover(lens*.15-.022,fw));
-            col = mix(col,float3(.015,.021,.028)+float3(.025,.035,.045)*light,cover(lens*.15,fw));
+            col = mix(col,float3(.015,.021,.028)+float3(.009,.012,.016)*light,cover(lens*.15,fw));
             float grille = max(max(uy+.23,-uy-.79),lx-(-uy-.20)*.87);
             col = mix(col,float3(.36,.39,.42)*(.55+.45*light),cover(grille-.038,fw));
             col = mix(col,float3(.018,.022,.028),cover(grille,fw));
@@ -366,3 +366,4 @@ final class Renderer {
                        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue), provider: p, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
     }
 }
+
