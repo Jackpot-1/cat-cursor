@@ -78,9 +78,23 @@ static class SelfTest
         foreach (var character in Style.Builtins.Where(x => x.animal == Animal.godzilla || x.animal == Animal.vader))
         foreach (Act act in Enum.GetValues(typeof(Act)))
         {
-            var anim = new Animator(); anim.play(act); anim.seek(0.4f);
-            var rig = Rig.Build(anim.pose, character, -1.7f, anim.eyes, -1, 0.4f);
+            var anim = new Animator { animal = character.animal }; anim.play(act); anim.seek(0.4f);
+            var rig = Rig.Build(anim.pose, character, -1.7f, anim.eyes, -1, 0.4f, attackAge: anim.AttackAge);
             Check(character.id + " " + act + ": figure and attack anchor", rig.prims.Count > 10 && rig.prims.Count < 100 && rig.prims.All(p => !float.IsNaN(p.a.x) && !float.IsInfinity(p.a.x) && !float.IsNaN(p.b.y) && !float.IsInfinity(p.b.y)) && !float.IsNaN(rig.attackBase.x) && !float.IsInfinity(rig.attackBase.x) && !float.IsNaN(rig.attackBase.y) && !float.IsInfinity(rig.attackBase.y));
+        }
+        foreach (var character in Style.Builtins.Where(x => x.animal == Animal.godzilla || x.animal == Animal.vader))
+        {
+            var anim = new Animator { animal = character.animal }; anim.play(Act.leftPaw); anim.held = true;
+            for (int i = 0; i < 36; i++) anim.step(1 / 60f);
+            Check(character.id + " attack progresses with button held", anim.t > 0.50f && !anim.finished);
+            foreach (float age in new[] { -1f, 0.2f, 0.6f, 1.18f })
+            foreach (float heading in new[] { -2.4f, -1.57f, 0, 1.57f })
+            {
+                var rig = Rig.Build(anim.pose, character, heading, EyeMode.open, -1, 0.6f, attackAge: age);
+                var weapons = rig.prims.Where(p => p.info.x == (int)Part.weapon).ToArray();
+                bool expected = character.animal == Animal.vader || age == 0.6f;
+                Check(character.id + " " + age + " " + heading + " weapon phase", weapons.Length == (expected ? 1 : 0) && rig.prims.Count < 100 && weapons.All(p => !float.IsNaN(p.a.z) && !float.IsInfinity(p.a.z) && !float.IsNaN(p.b.z) && !float.IsInfinity(p.b.z)));
+            }
         }
         var js = new System.Web.Script.Serialization.JavaScriptSerializer(); int lost = 0;
         for (int i = 0; i < 200; i++) { var r = Style.Surprise(); if (Style.FromJson(js.Deserialize<Dictionary<string, object>>(js.Serialize(r.ToJson()))).Key != r.Key) lost++; } Check("styles survive saving", lost == 0, lost);
@@ -151,12 +165,13 @@ static class SelfTest
         for (int i = 0; i < 6; i++) { Send(0, 0, -120, 0x800); Thread.Sleep(60); } Thread.Sleep(300); Check("hears scrolling", Saw(Act.roll));
         o.ToggleYarn(); Thread.Sleep(500); Check("throws the yarn", o.HasYarn && o.failed == null); Shot(Path.Combine(dir, "yarn.png")); o.ToggleYarn(); Thread.Sleep(300); Check("puts the yarn away", !o.HasYarn);
         model.set.hidePointer = false; Thread.Sleep(500); Check("shows the arrow when asked", SystemPointer.Fingerprint() == arrow); model.set.hidePointer = true; Thread.Sleep(500);
-        // Typing hides everything, but clicks in an administrator program must not be mistaken for typing.
+        // Typing only dims the companion; the pointer remains visible.
         void Key() { foreach (int up in new[] { 0, 2 }) Native.SendInput(1, new[] { new Native.MOUSEINPUT { type = (IntPtr)1, dx = 0x10, dy = up } }, System.Runtime.InteropServices.Marshal.SizeOf(typeof(Native.MOUSEINPUT))); }
         bool Soon(Func<bool> f) => SpinWait.SpinUntil(() => { Thread.Sleep(30); return f(); }, 3000);
         Check("asks Windows what it may hear", Reach.Now() == Hearing.all, Reach.Now());
-        Key(); Check("typing hides the dot", Soon(() => SystemPointer.Fingerprint() != dot && SystemPointer.Fingerprint() != arrow));
-        o.hearing = () => Hearing.administrator; Check("the dot is back in an administrator program", Soon(() => SystemPointer.Fingerprint() == dot));
+        model.set.hideTyping = true; Key(); Thread.Sleep(350); Check("typing keeps the dot visible", SystemPointer.Fingerprint() == dot);
+        Thread.Sleep(900); Check("typing dimming has recovered", SystemPointer.Fingerprint() == dot);
+        o.hearing = () => Hearing.administrator; Check("the dot stays visible in an administrator program", Soon(() => SystemPointer.Fingerprint() == dot));
         Key(); Thread.Sleep(700); Check("and stays there", SystemPointer.Fingerprint() == dot);
         o.hearing = () => Hearing.elsewhere; Check("the permission screen gets the normal arrow", Soon(() => SystemPointer.Fingerprint() == arrow));
         o.hearing = () => Hearing.all; Check("and the dot returns after it", Soon(() => SystemPointer.Fingerprint() == dot));

@@ -103,10 +103,12 @@ final class Follower {
         if !m.left { downAt = nil; dragging = false } else if let d = downAt, hypot(m.p.x - d.x, m.p.y - d.y) > 6 { dragging = true }
         scrollIdle = m.scroll != 0 ? 0 : scrollIdle + dt
         let moving = unit > 26 || err > 9 * k
+        let attacking = (anim.animal == .godzilla || anim.animal == .vader) && anim.attackAge >= 0 && !anim.finished
         if let s = shake {
             if s == .fall { anim.heading = cos(anim.heading) <= 0 ? -2.75 : -0.4; wanted = anim.heading }
             anim.play(s, restart: true); cue = s
         }
+        else if attacking && m.leftClicks + m.rightClicks + m.otherClicks > 0 { /* finish the attack before retriggering */ }
         else if m.leftClicks > 0 { anim.play(.leftPaw, restart: true); cue = .leftPaw }
         else if m.rightClicks > 0 { anim.play(.rightPaw, restart: true); cue = .rightPaw }
         else if m.otherClicks > 0 { anim.play(.bothPaws, restart: true); cue = .bothPaws }

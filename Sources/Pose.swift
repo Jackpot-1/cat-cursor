@@ -96,7 +96,15 @@ final class Animator {
     var toys = Plaything.yarn        // what it may play with
     private(set) var toy = Plaything.yarn, toyTime: Float = 0, toyShow: Float = 0      // the toy in use; it pops in, and shrinks away when play stops
 
-    var finished: Bool { act.duration.map { t >= $0 } ?? false }
+    var animal = Animal.cat
+    private var isTap: Bool { act == .leftPaw || act == .rightPaw || act == .bothPaws }
+    var attackAge: Float { isTap || (act == .meow && animal == .godzilla) ? t : -1 }
+    private var actionDuration: Float? {
+        if attackAge >= 0 && animal == .godzilla { return 1.18 }
+        if isTap && animal == .vader { return 0.72 }
+        return act.duration
+    }
+    var finished: Bool { actionDuration.map { t >= $0 } ?? false }
 
     func play(_ a: Act, restart: Bool = false) {
         guard a != act || restart else { return }
@@ -120,9 +128,9 @@ final class Animator {
     func step(_ dt: Float) {
         time += dt
         wind += ((act == .run ? 1 : act == .walk || act == .drag ? 0.45 : act == .fall ? 0.7 : 0) - wind) * (1 - exp(-7 * dt))
-        let d = act.duration
+        let d = actionDuration
         // While the button is held, freeze the tap at the moment of contact.
-        if held, act == .leftPaw || act == .rightPaw || act == .bothPaws, t > 0.16 { t = 0.16 } else { t += dt }
+        if held, animal != .godzilla, animal != .vader, isTap, t > 0.16 { t = 0.16 } else { t += dt }
         if let d, t > d { t = d }
         if act == .play { toyTime = t }
         toyShow += ((act == .play ? 1 : 0) - toyShow) * (1 - exp(-(act == .play ? 9 : 16) * dt))
@@ -223,6 +231,7 @@ final class Animator {
 
         switch act {
         case .leftPaw, .rightPaw, .bothPaws:
+            if animal == .godzilla || animal == .vader { break } // dedicated upright rig poses the attack
             let both = act == .bothPaws, hit: Float = 0.07
             if t < hit {                                   // lift the paw
                 let up = V3(25, 0, 32)
@@ -239,6 +248,7 @@ final class Animator {
                 p.tailUp = 1.5; p.squash = both ? -0.12 : -0.07
             }
         case .meow:
+            if animal == .godzilla { break }
             let k = smooth(t / 0.12) * (1 - smooth((t - 0.8) / 0.25))
             p.squash = 0.07 * k; p.headPitch = 0.24 + 0.3 * k; p.head.z += 3 * k; p.mouth = k; p.earBack = 0.35 * k
         case .purr:

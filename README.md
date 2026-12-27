@@ -47,7 +47,7 @@ Leave the mouse alone for a few seconds and your cat starts to play. Pick its to
 
 The hedgehog has a procedural coat of 35 quills that rises above the ears, a pointed snout, and the same animated reactions as the other animals. Its quill colour is customizable with the second colour setting.
 
-Godzilla breathes a blue energy beam on a click or voice animation. Darth Vader carries a red energy blade that swings when you click. Both use original procedural figures and animations on Windows and Mac.
+Godzilla charges its dorsal plates, opens a hinged jaw, recoils and releases atomic breath on clicks or voice animation. Darth Vader carries a depth-tested energy blade and a recessed helmet mask with flared sides. Both use original procedural figures and animations on Windows and Mac. The optional typing dimming is off by default, keeps the companion partially visible, and recovers after 0.8 seconds of no typing. The pointer dot stays visible.
 
 ## 6 superheroes (Mac only for now)
 

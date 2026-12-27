@@ -80,7 +80,11 @@ sealed class Animator
     public Plaything toys = Plaything.yarn, toy = Plaything.yarn;     // what it may play with, and the toy in use
     public float toyTime, toyShow;      // it pops in, and shrinks away when play stops
 
-    public bool finished => act.Duration() is float d && t >= d;
+    public Animal animal = Animal.cat;
+    bool IsTap => act == Act.leftPaw || act == Act.rightPaw || act == Act.bothPaws;
+    public float AttackAge => IsTap || (act == Act.meow && animal == Animal.godzilla) ? t : -1;
+    float? ActionDuration => AttackAge >= 0 && animal == Animal.godzilla ? 1.18f : IsTap && animal == Animal.vader ? 0.72f : act.Duration();
+    public bool finished => ActionDuration is float d && t >= d;
 
     public void play(Act a, bool restart = false)
     {
@@ -102,8 +106,8 @@ sealed class Animator
     {
         time += dt;
         // While the button is held, freeze the tap at the moment of contact.
-        if (held && (act == Act.leftPaw || act == Act.rightPaw || act == Act.bothPaws) && t > 0.16f) t = 0.16f; else t += dt;
-        if (act.Duration() is float d && t > d) t = d;
+        if (held && animal != Animal.godzilla && animal != Animal.vader && IsTap && t > 0.16f) t = 0.16f; else t += dt;
+        if (ActionDuration is float d && t > d) t = d;
         if (act == Act.play) toyTime = t;
         toyShow += ((act == Act.play ? 1 : 0) - toyShow) * (1 - (float)Math.Exp(-(act == Act.play ? 9 : 16) * dt));
         phase = frac(phase + gait * dt);
@@ -202,6 +206,7 @@ sealed class Animator
 
         switch (act) {
         case Act.leftPaw: case Act.rightPaw: case Act.bothPaws:
+            if (animal == Animal.godzilla || animal == Animal.vader) break;
             bool both = act == Act.bothPaws; float hit = 0.07f;
             if (t < hit) {   // lift the paw
                 var up = new V3(25, 0, 32);
@@ -218,6 +223,7 @@ sealed class Animator
                 p.tailUp = 1.5f; p.squash = both ? -0.12f : -0.07f;
             }
         break; case Act.meow:
+            if (animal == Animal.godzilla) break;
             float k = smooth(t / 0.12f) * (1 - smooth((t - 0.8f) / 0.25f));
             p.squash = 0.07f * k; p.headPitch = 0.24f + 0.3f * k; p.head.z += 3 * k; p.mouth = k; p.earBack = 0.35f * k;
         break; case Act.purr:

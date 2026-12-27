@@ -22,7 +22,7 @@ struct Uniforms {
     var p2 = SIMD4<Float>()         // mouth, spinner (-1 = none), nose, eye size
     var p3 = SIMD4<Float>()         // shadow alpha, pupil size, animal, unused
 }
-enum Part: Float { case body = 0, neck, head, foreleg, forelow, hindleg, hindlow, paw, ear, tail, acc, white, muzzle, quill, quillCoat, figure, panel, trim, energy }
+enum Part: Float { case body = 0, neck, head, foreleg, forelow, hindleg, hindlow, paw, ear, tail, acc, white, muzzle, quill, quillCoat, figure, panel, trim, energy, weapon, mouthInterior, helmet, chargedFin, mask }
 
 struct RigFrame {
     var prims: [Prim] = []
@@ -33,7 +33,7 @@ struct RigFrame {
 
 func projectGround(_ x: Float, _ y: Float) -> V2 { V2(x, y * camS) }
 
-func buildRig(_ pose: Pose, style s: Style, heading: Float, eyes: EyeMode, spinner: Float, time: Float, shadow: Float = 1, wind: Float = 0) -> RigFrame {
+func buildRig(_ pose: Pose, style s: Style, heading: Float, eyes: EyeMode, spinner: Float, time: Float, shadow: Float = 1, wind: Float = 0, attackAge: Float = -1) -> RigFrame {
     var pose = pose
     if s.animal == .hedgehog {
         pose.hip.z *= 0.82; pose.chest.z *= 0.82; pose.head.z *= 0.79
@@ -70,10 +70,20 @@ func buildRig(_ pose: Pose, style s: Style, heading: Float, eyes: EyeMode, spinn
     // Upright, original miniature figures. Their paws are driven by the same spring poses.
     if s.animal == .godzilla || s.animal == .vader {
         let dino = s.animal == .godzilla
-        let crouch = (pose.hip.z - 33) * 0.65
-        let waist = V3(-5, 0, 31 + crouch), shoulders = V3(2, 0, 55 + crouch)
-        let skull = V3(7 + (pose.head.x - 23) * 0.22, pose.head.y * 0.35, 75 + (pose.head.z - 58) * 0.65)
-        let yaw = pose.headYaw * 0.7, pitch = pose.headPitch * 0.45
+        func ramp(_ x: Float) -> Float { let k = max(0, min(1, x)); return k * k * (3 - 2 * k) }
+        let age = attackAge
+        let charge: Float = age >= 0 ? ramp(age / 0.32) * (1 - ramp((age - 0.39) / 0.16)) : 0
+        let blast: Float = age >= 0 ? ramp((age - 0.30) / 0.10) * (1 - ramp((age - 0.86) / 0.24)) : 0
+        let jaw: Float = age >= 0 ? ramp((age - 0.18) / 0.19) * (1 - ramp((age - 0.93) / 0.22)) : 0
+        let swing: Float = age >= 0 ? sin(.pi * ramp(age / 0.68)) : 0
+        let recoil = dino ? blast * (1 + 0.22 * sin(time * 48)) : 0
+        let crouch = (pose.hip.z - 33) * 0.65 - (dino ? charge * 4 : 0)
+        let waist = V3(-5, 0, 31 + crouch)
+        let shoulders = V3(2 - (dino ? charge * 5 : 0) - recoil * 3, 0, 55 + crouch + (dino ? charge * 3 : 0))
+        let headLift: Float = dino ? charge * 7 + recoil * 2 : 0
+        let headBack: Float = dino ? charge * 7 + recoil * 4 : 0
+        let skull = V3(7 + (pose.head.x - 23) * 0.22 - headBack, pose.head.y * 0.35, 75 + (pose.head.z - 58) * 0.65 + headLift)
+        let yaw = pose.headYaw * 0.7, pitch = pose.headPitch * 0.45 + (dino ? charge * 0.58 - blast * 0.13 : 0)
         let F = V3(cos(yaw) * cos(pitch), sin(yaw) * cos(pitch), sin(pitch))
         let L = V3(-sin(yaw), cos(yaw), 0), U = simd_cross(F, L), hs = s.head
         func H(_ f: Float, _ l: Float, _ u: Float) -> V3 { skull + (F * f + L * l + U * u) * hs }
@@ -88,7 +98,9 @@ func buildRig(_ pose: Pose, style s: Style, heading: Float, eyes: EyeMode, spinn
             add(knee, 6.5, foot, 5.5, .figure, k: 3)
             add(foot, 6.5, foot + V3(dino ? 8 : 5, 0, 0), 5, .figure, k: 2)
             let shoulder = shoulders + V3(0, side * 12, -1)
-            let palm = shoulders + V3(8 + (fore.x - 13) * 0.48, side * 15, -14 + (fore.z - 5) * 0.65)
+            let attackX: Float = dino ? -charge * 6 + blast * 5 : (side < 0 ? 9 * swing : 0)
+            let attackZ: Float = dino ? charge * 5 : (side < 0 ? 6 * swing : 0)
+            let palm = shoulders + V3(8 + (fore.x - 13) * 0.48 + attackX, side * (15 + (dino ? jaw * 4 : 0)), -14 + (fore.z - 5) * 0.65 + attackZ)
             let elbow = simd_mix(shoulder, palm, V3(repeating: 0.5)) - V3(4, 0, 1)
             add(shoulder, 6.5, elbow, 4.8, .figure, k: 3)
             add(elbow, 4.8, palm, 5, .figure, k: 3)
@@ -102,34 +114,62 @@ func buildRig(_ pose: Pose, style s: Style, heading: Float, eyes: EyeMode, spinn
         if dino {
             add(waist + V3(10, 0, -4), 10, shoulders + V3(10, 0, -4), 8, .panel, k: 2)
             add(H(-3, 0, 1), 16 * hs, H(4, 0, -1), 13 * hs, .head, k: 4, up: U)
-            add(H(8, 0, -5), 9 * hs, H(22, 0, -6), 6 * hs, .muzzle, k: 4, up: U)
-            add(H(9, 0, -11), 6 * hs, H(20, 0, -11), 4 * hs, .panel, k: 1)
-            for side in [Float(-1), 1] { for i in 0..<3 { let x = Float(i) * 3.1 + 11; add(H(x, side * 5, -9), 1.2, H(x, side * 5, -12), 0.45, .white, k: 0) } }
+            // Articulated lower jaw: its own hinge, lower teeth, and dark throat.
+            func J(_ f: Float, _ l: Float, _ u: Float) -> V3 {
+                let a = jaw * 0.73, x = f - 3, z = u + 8
+                return H(3 + x * cos(a) + z * sin(a), l, -8 - x * sin(a) + z * cos(a))
+            }
+            add(H(7, 0, -3), 7.5 * hs, H(22, 0, -4), 5.7 * hs, .muzzle, k: 2, up: U)
+            add(H(3, 0, -8), 5.5 * hs, J(12, 0, -9), 4.2 * hs, .mouthInterior, k: 0)
+            add(J(5, 0, -10), 5.2 * hs, J(22, 0, -10), 3.8 * hs, .figure, k: 1)
+            for side in [Float(-1), 1] {
+                for i in 0..<4 {
+                    let x = Float(i) * 3.1 + 11
+                    add(H(x, side * 4.6, -7.5), 1.15 * hs, H(x, side * 4.6, -10.7), 0.3 * hs, .white, k: 0)
+                    add(J(x, side * 3.5, -8), 0.85 * hs, J(x, side * 3.5, -5.8), 0.25 * hs, .white, k: 0)
+                }
+            }
             for i in 0..<6 {
                 let k = Float(i) / 5, center = simd_mix(waist, shoulders, V3(repeating: k)) - V3(13, 0, 0)
-                add(center, 5, center + V3(-9 - 3 * sin(k * .pi), 0, 9), 0.8, .energy, k: 0.4)
+                add(center, 5, center + V3(-9 - 3 * sin(k * .pi), 0, 9), 0.8, .chargedFin, k: 0.4, t0: max(blast, charge * ramp(age * 5 - (1 - k) * 1.4)), t1: max(blast, charge * ramp(age * 5 - (1 - k) * 1.4)))
             }
             var last = waist - V3(8, 0, 4), tailPts = [flat(last)]
             for i in 0..<12 {
                 let k = Float(i) / 12, next = last + V3(-4.8 * s.tail, sin(k * 4 + time * 2) * k * 2, -1.1 + 0.5 * sin(k * 3))
                 add(last, 10 * (1 - k) + 1, next, 10 * (1 - Float(i + 1) / 12) + 1, .figure, k: 2)
-                if i < 7 { add(last + V3(0, 0, 5), 3.4 * (1 - k), last + V3(-3, 0, 13 * (1 - k)), 0.5, .energy, k: 0) }
+                if i < 7 { add(last + V3(0, 0, 5), 3.4 * (1 - k), last + V3(-3, 0, 13 * (1 - k)), 0.5, .chargedFin, k: 0, t0: max(blast, charge * ramp(age * 5 - (1 - k))), t1: max(blast, charge * ramp(age * 5 - (1 - k)))) }
                 last = next; tailPts.append(flat(last))
             }
             out.bones.append(tailPts)
-            out.attackBase = flat(H(24, 0, -9)); let dir = viewDir(F); out.attackDir = V2(dir.x, dir.y)
+            let emitter = H(20, 0, -9 - jaw * 2)
+            let beamDir = simd_normalize(F - U * (0.18 + 0.12 * jaw))
+            out.attackBase = flat(emitter); let dir = viewDir(beamDir); out.attackDir = V2(dir.x, dir.y)
+            if blast > 0.01 {
+                var reach = 95 * ramp((age - 0.30) / 0.14)
+                let q = flat(emitter + beamDir) - flat(emitter), start = flat(emitter)
+                if q.x > 0.001 { reach = min(reach, (canvasW - 13 - start.x) / q.x) }
+                if q.x < -0.001 { reach = min(reach, (13 - start.x) / q.x) }
+                if q.y > 0.001 { reach = min(reach, (canvasH - 13 - start.y) / q.y) }
+                if q.y < -0.001 { reach = min(reach, (13 - start.y) / q.y) }
+                reach = max(0, reach)
+                let end = emitter + beamDir * reach
+                let r = (2.8 + 1.0 * sin(time * 42)) * (0.35 + 0.65 * blast)
+                add(emitter, r, end, r, .weapon, k: 0, t0: blast, t1: blast)
+            }
         } else {
             // Helmet with a domed crown, flared rim, separate mask, eye lenses and grille.
             R = 18 * hs
-            add(H(-3, 0, 5), 18 * hs, H(-2, 0, -5), 17 * hs, .figure, k: 3)
-            add(H(-6, 0, -7), 15 * hs, H(-7, 0, -14), 19 * hs, .panel, k: 2)
-            add(H(9, 0, 3), 12 * hs, H(11, 0, -9), 10 * hs, .trim, k: 2)
+            // Recessed mask behind a domed outer helmet, flared side skirts and V-brow.
+            add(H(-4, 0, 7), 17.5 * hs, H(-3, 0, 0), 16.8 * hs, .helmet, k: 2)
+            add(H(-8, 0, -5), 14 * hs, H(-9, 0, -14), 17 * hs, .helmet, k: 2)
+            add(H(5, 0, 0), 11.6 * hs, H(7, 0, -11), 10.2 * hs, .mask, k: 1)
             for side in [Float(-1), 1] {
-                add(H(21, side * 5, 5), 3.6 * hs, H(16, side * 12, 6), 3.3 * hs, .panel, k: 0)
-                add(H(21, side * 2, -3), 3 * hs, H(18, side * 9, -12), 4 * hs, .panel, k: 0)
-                add(H(24, side * 2, -6), 1.1, H(22, side * 5, -12), 0.8, .trim, k: 0)
+                // Skirt has a wide upper root and a thin flared lip, which projects beyond the mask.
+                add(H(-1, side * 12, 3), 7.8 * hs, H(15.7, side * 18, -16), 3.5 * hs, .helmet, k: 4)
+                add(H(-7, side * 11, -7), 8 * hs, H(9, side * 17, -16), 5.2 * hs, .helmet, k: 4)
+                add(H(7, side * 12.5, 6), 4.7 * hs, H(15, side * 6.5, 8), 3.5 * hs, .helmet, k: 2)
+                add(H(15, side * 6.5, 8), 3.5 * hs, H(16.2, 0, 4), 2.2 * hs, .helmet, k: 2)
             }
-            add(H(22, 0, -4), 2, H(22, 0, -13), 4.2, .panel, k: 0)
             // Cape hangs behind the torso and sways with the running gait.
             for side in [-1, 0, 1] {
                 let y = Float(side)
@@ -138,9 +178,14 @@ func buildRig(_ pose: Pose, style s: Style, heading: Float, eyes: EyeMode, spinn
             let chest = shoulders + V3(13, 0, -10)
             add(chest + V3(0, 0, -4), 5.5, chest + V3(0, 0, 4), 5.5, .trim, k: 0)
             for j in -1...1 { add(chest + V3(4, Float(j) * 3, 1), 1.2, chest + V3(4, Float(j) * 3, 3), 1.2, j == 0 ? .white : .energy, k: 0) }
-            // The blade itself is a live effect, anchored to the hilt in the right hand.
-            add(hand - V3(0, 0, 4), 2.4, hand + V3(0, 0, 5), 2.4, .trim, k: 0)
-            out.attackBase = flat(hand + V3(0, 0, 5)); out.attackDir = V2(0, 1)
+            // Hilt and blade share a 3D direction, with depth-tested occlusion.
+            let angle = -0.38 + swing * 2.0
+            let bladeDir = simd_normalize(V3(sin(angle), -0.32 + swing * 0.95, cos(angle)))
+            let hilt = hand + bladeDir * 3
+            add(hand - bladeDir * 4, 2.1, hilt + bladeDir * 3, 2.1, .trim, k: 0)
+            let emitter = hilt + bladeDir * 3
+            add(emitter, 1.65, emitter + bladeDir * 44, 1.65, .weapon, k: 0, t0: 1, t1: 1)
+            out.attackBase = flat(emitter); let dir = viewDir(bladeDir); out.attackDir = V2(dir.x, dir.y)
         }
         let hc = proj(world(skull)), furC = NSColorCache.rgba(s.fur), lum = simd_dot(V3(furC.x, furC.y, furC.z), V3(0.3, 0.59, 0.11))
         out.u.headC = SIMD4(hc, R); out.u.headF = SIMD4(viewDir(F), 0); out.u.headL = SIMD4(viewDir(L), 0); out.u.headU = SIMD4(viewDir(U), 0)
@@ -148,8 +193,8 @@ func buildRig(_ pose: Pose, style s: Style, heading: Float, eyes: EyeMode, spinn
         out.u.outline = NSColorCache.rgba(s.outline); out.u.inner = NSColorCache.rgba(s.inner); out.u.acc = NSColorCache.rgba(s.accessoryColor)
         let rgb = V3(furC.x, furC.y, furC.z)
         out.u.line = SIMD4(lum < 0.25 ? rgb + (V3(repeating: 1) - rgb) * 0.26 : rgb * 0.72, 1)
-        out.u.p1 = SIMD4(0, 2.5 * s.outlineWidth, eyes.rawValue, pose.eyeOpen)
-        out.u.p2 = SIMD4(pose.mouth, spinner, 0, s.eyeSize); out.u.p3 = SIMD4(0.17 * shadow, s.pupilSize, Float(Animal.allCases.firstIndex(of: s.animal)!), 0)
+        out.u.p1 = SIMD4(0, 2.5 * s.outlineWidth, dino && age >= 0 ? 0 : eyes.rawValue, pose.eyeOpen)
+        out.u.p2 = SIMD4(dino ? 0 : pose.mouth, spinner, 0, s.eyeSize); out.u.p3 = SIMD4(0.17 * shadow, s.pupilSize, Float(Animal.allCases.firstIndex(of: s.animal)!), 0)
         out.u.view.z = Float(out.prims.count); out.u.view.w = time
         out.head = V2(hc.x, hc.y); out.earTop = flat(skull + V3(0, 0, 24)); out.paw = flat(hand)
         return out

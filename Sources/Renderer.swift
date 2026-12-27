@@ -25,15 +25,45 @@ static float smin(float a, float b, float k) { if (k < .01) return min(a, b); fl
 static float cover(float d, float aa) { return clamp(.5 - d / aa, 0.0, 1.0); }
 static float hash(float2 p) { return fract(sin(dot(p, float2(41.3, 289.1))) * 43758.5); }
 
+static float rayCapsuleZ(float2 p, float3 a, float3 b, float r) {
+    // Orthographic +Z ray: exact cylinder intersection plus spherical end caps.
+    float result = -1e4;
+    float2 pa = p - a.xy, pb = p - b.xy;
+    float sa = r*r - dot(pa,pa), sb = r*r - dot(pb,pb);
+    if (sa >= 0) result = a.z + sqrt(sa);
+    if (sb >= 0) result = max(result, b.z + sqrt(sb));
+    float3 v = b-a; float ll = dot(v.xy,v.xy);
+    if (ll > 1e-4) {
+        float t = dot(pa,v.xy)/ll;
+        float2 off = pa - t*v.xy;
+        float d = r*r - dot(off,off);
+        if (d >= 0) {
+            float z = a.z + t*v.z + sqrt(d * (1 + v.z*v.z/ll));
+            float k = dot(float3(pa,z-a.z),v)/dot(v,v);
+            if (k >= 0 && k <= 1) result = max(result,z);
+        }
+    }
+    return result;
+}
 static float4 shade(float2 at, constant U &u, constant Prim *pr) {
     float s = u.view.x, aa = 1.3 / s;
     float2 p = float2(at.x, u.view.y - at.y) / s;
     int n = int(u.view.z);
     float D = 1e3, best = -1e4, nearest = 1e3, S = 1e3, dh = 1e3, headZ = -1e4, dl = 1e3, legZ = -1e4;
+    float weaponDistance = 1e3, weaponDepth = -1e4, weaponAxis = -1e4, weaponR = 1, weaponPower = 0;
     float dEar = 1e3, dEar2 = 1e3, contact = 1e3; int win = 0, near = 0; float wt = 0, nt = 0; float3 nrm = float3(0, 0, 1);
     for (int i = 0; i < n; i++) {
         constant Prim &q = pr[i];
         float d = cone(p, q.a.xy, q.b.xy, q.a.w, q.b.w);
+        if (int(q.info.x) == 19) {
+            float2 axis = q.b.xy - q.a.xy;
+            float t = clamp(dot(p-q.a.xy,axis)/max(dot(axis,axis),1e-4),0.0,1.0);
+            float r = q.a.w;
+            weaponDistance = d; weaponR = r; weaponPower = q.info.y;
+            weaponAxis = mix(q.a.z,q.b.z,t);
+            if (d < aa) weaponDepth = rayCapsuleZ(p,q.a.xyz,q.b.xyz,r);
+            continue;  // no sticker outline, no ground shadow and no forced foreground
+        }
         D = smin(D, d, q.up.w);
         float2 ba = q.b.xy - q.a.xy; float t = clamp(dot(p - q.a.xy, ba) / max(dot(ba, ba), 1e-3), 0.0, 1.0);
         float r = mix(q.a.w, q.b.w, t), z = mix(q.a.z, q.b.z, t);
@@ -129,6 +159,33 @@ static float4 shade(float2 at, constant U &u, constant Prim *pr) {
     else if (part == 16) col = u.fur2.rgb;
     else if (part == 17) col = u.inner.rgb;
     else if (part == 18) col = u.acc.rgb;
+    else if (part == 20) col = float3(.075,.023,.032);
+    else if (part == 21) {
+        float light = max(0.0,dot(nrm,normalize(float3(-.4,.65,.8))));
+        float highlight = pow(light,16.0)*.20 + pow(light,4.0)*.075;
+        col = u.fur.rgb * (.62 + .55*light) + float3(highlight,highlight,highlight);
+    }
+    else if (part == 22) col = mix(u.fur.rgb * .76, u.acc.rgb, .23 + .77*T);
+    else if (part == 23) {
+        // Surface-local mask artwork follows the 3D mask; no protruding lens blobs.
+        float3 hp = (float3(p,best)-u.headC.xyz)/u.headC.w;
+        float lx = abs(dot(hp,vL)), uy = dot(hp,vU), front = dot(hp,vF);
+        float fw = aa/u.headC.w;
+        float light = max(0.0,dot(nrm,normalize(float3(-.4,.65,.8))));
+        col = float3(.075,.085,.10) + float3(.075,.08,.09)*light;
+        if (front > 0) {
+            float lens = length(float2((lx-.36)/.29,(uy-.08-.16*(lx-.36))/.16))-1;
+            col = mix(col,float3(.31,.34,.38),cover(lens*.15-.022,fw));
+            col = mix(col,float3(.015,.021,.028)+float3(.025,.035,.045)*light,cover(lens*.15,fw));
+            float grille = max(max(uy+.23,-uy-.79),lx-(-uy-.20)*.87);
+            col = mix(col,float3(.36,.39,.42)*(.55+.45*light),cover(grille-.038,fw));
+            col = mix(col,float3(.018,.022,.028),cover(grille,fw));
+            float slot = abs(fract(lx*8.5+.5)-.5);
+            col = mix(col,float3(.22,.25,.29),cover(grille,fw)*cover(slot-.18,fw*5.0));
+            float bridge = max(lx-.076, max(uy-.22,-uy-.29));
+            col = mix(col,float3(.30,.33,.36)*(.65+.35*light),cover(bridge,fw));
+        }
+    }
     if (part == 11 && u.p2.z < 5 && u.p3.w == 1) col = float3(.95, .75, .25) * mix(.8, 1.05, clamp(nrm.y + .7, 0.0, 1.0));
 
     // Gently darker towards the ground, which gives light coats some volume
@@ -194,6 +251,19 @@ static float4 shade(float2 at, constant U &u, constant Prim *pr) {
     float4 c = float4(0, 0, 0, max(shadow, halo));
     c = c * (1 - rim) + float4(u.outline.rgb, 1) * rim;
     c = c * (1 - inside) + float4(col, 1) * inside;
+    // Composite only visible light. Both the core and its halo are occluded by the body.
+    if (weaponPower > 0) {
+        float bodyZ = best;
+        bool coreVisible = weaponDepth > bodyZ || (best < -9e3 && weaponDistance < aa);
+        float glow = exp(-max(0.0,weaponDistance) / max(weaponR*1.6,.7)) * .55 * weaponPower;
+        glow *= 1 - smoothstep(weaponR*3.0,weaponR*5.0,weaponDistance);
+        if (!coreVisible && bodyZ > weaponAxis) glow = 0;
+        float core = coreVisible ? cover(weaponDistance,aa) * weaponPower : 0;
+        float whiteHot = 1 - smoothstep(-weaponR*.65,-weaponR*.12,weaponDistance);
+        float3 hot = mix(u.acc.rgb,float3(.96,.99,1.0),whiteHot);
+        c = c * (1-glow) + float4(u.acc.rgb,1)*glow;
+        c = c * (1-core) + float4(hot,1)*core;
+    }
     return c;
 }
 // Coat markings have hard edges, so pixels where the colour changes are drawn from four samples.
