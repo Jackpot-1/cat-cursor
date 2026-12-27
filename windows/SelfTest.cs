@@ -167,6 +167,22 @@ static class SelfTest
             canvas.PrepareForPresentation();
             Check("normal transparency is not treated as corrupt", !canvas.RecoveredOpaqueBackdrop && canvas.bmp.GetPixel(6, 6).A == 255);
         }
+        using (var canvas = new Surface(40, 40))
+        using (var rgb = new Surface(40, 40))
+        {
+            canvas.Clear();
+            canvas.DrawEffects(g => { g.Clear(Color.FromArgb(230, 6, 8, 10)); g.FillRectangle(Brushes.White, 10, 10, 20, 20); g.FillRectangle(Brushes.Black, 14, 14, 8, 8); g.FillRectangle(Brushes.Magenta, 24, 24, 4, 4); });
+            canvas.PrepareForPresentation();
+            canvas.CopyDesktopKeyTo(rgb);
+            int Pixel(Surface a, int x, int y) => System.Runtime.InteropServices.Marshal.ReadInt32(a.bits, (y * a.w + x) * 4) & 0x00ffffff;
+            Check("near-black backdrop is removed without deleting black or magenta character pixels",
+                canvas.RecoveredOpaqueBackdrop && Pixel(rgb, 0, 0) == Surface.DesktopKey &&
+                Pixel(rgb, 16, 16) == 0 && Pixel(rgb, 25, 25) != Surface.DesktopKey);
+            canvas.Clear();
+            canvas.DrawEffects(g => { using (var b = new SolidBrush(Color.FromArgb(64, 255, 255, 255))) g.FillRectangle(b, 5, 5, 8, 8); });
+            canvas.PrepareForPresentation(); canvas.CopyDesktopKeyTo(rgb);
+            Check("desktop RGB key excludes low-alpha pixels without changing source", Pixel(rgb, 6, 6) == Surface.DesktopKey && canvas.bmp.GetPixel(6, 6).A == 64);
+        }
         var recoveryStyle = Style.Builtins.First(x => x.animal == Animal.hedgehog);
         var recoveryAnim = new Animator { animal = recoveryStyle.animal };
         var recoveryRig = Rig.Build(recoveryAnim.pose, recoveryStyle, -2.35f, EyeMode.open, -1, 0);
@@ -219,25 +235,35 @@ static class SelfTest
         Check("the cat runs on screen", o.failed == null && frames > 50, $"{frames} frames in {secs:0.0} s, software drawing: {Renderer.Shared.Software} {o.failed}");
         foreach (var a in new[] { Act.run, Act.leftPaw, Act.roll, Act.meow, Act.fall }) Check("shows " + a, seen.Contains(a));
 
-        // Exercise the physical desktop region with the exact idle yarn pose from the reported bug.
+        // Exercise the same HWND through the reported quiet poses, not just one
+        // static frame. Check both the actual compositor mode and its physical region.
         using (var layer = new Layer(false))
         {
             var pet = Style.Builtins.First(x => x.animal == Animal.hedgehog);
             var idle = new Animator { animal = pet.animal, heading = -2.35f, toys = Plaything.yarn };
-            idle.play(Act.play); idle.seek(1.5f);
-            var surface = layer.Canvas(240, 220); Still.Live(surface, idle, pet, 1);
-            layer.Present((int)cx - 120, (int)-cy - 110, 1); layer.Show(true);
-            var region = Native.CreateRectRgn(0, 0, 0, 0);
-            try
+            bool exact = true, keyed = true;
+            foreach (var (act, age) in new[] { (Act.idle, 0.5f), (Act.sit, 2.4f), (Act.play, 1.5f), (Act.sleep, 4f), (Act.wake, 0.4f), (Act.sit, 1.5f) })
             {
-                int type = Native.GetWindowRgn(layer.Handle, region);
-                bool exact = type >= 2;
-                for (int y = 0; y < 220; y += 4) for (int x = 0; x < 240; x += 4)
-                    exact &= Native.PtInRegion(region, x, y) == (surface.bmp.GetPixel(x, y).A != 0);
-                Check("idle yarn desktop window clips every transparent sample", exact);
-                Shot(Path.Combine(dir, "idle-yarn-region.png"));
+                idle.play(act); idle.seek(age);
+                var surface = layer.Canvas(240, 220); Still.Live(surface, idle, pet, 1);
+                int x0 = (int)cx - 120, y0 = (int)-cy - 110;
+                layer.Present(x0, y0, 1); layer.Show(true);
+                if (act == Act.sleep) { layer.Present(x0, y0, 0); layer.Present(x0, y0, 1); }
+                keyed &= Native.GetLayeredWindowAttributes(layer.Handle, out int key, out byte opacity, out uint flags) &&
+                    key == Surface.DesktopKey && opacity == 255 && (flags & 3) == 3;
+                var region = Native.CreateRectRgn(0, 0, 0, 0);
+                try
+                {
+                    int type = Native.GetWindowRgn(layer.Handle, region);
+                    exact &= type >= 2 && !Native.PtInRegion(region, 0, 0);
+                    for (int y = 0; y < 220; y += 4) for (int x = 0; x < 240; x += 4)
+                        exact &= Native.PtInRegion(region, x, y) == (surface.bmp.GetPixel(x, y).A >= Surface.DesktopAlphaCutoff);
+                }
+                finally { Native.DeleteObject(region); }
             }
-            finally { Native.DeleteObject(region); }
+            Check("hedgehog idle, sit, play, sleep and wake use desktop color key", keyed);
+            Check("hedgehog quiet pose changes always clip the transparent background", exact);
+            Shot(Path.Combine(dir, "idle-yarn-region.png"));
         }
 
         // Real input, sent through Windows itself

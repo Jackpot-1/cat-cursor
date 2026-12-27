@@ -9,47 +9,88 @@ using System.Windows.Forms;
 /// A see-through window that always stays on top.
 class Layer : NativeWindow, IDisposable
 {
-    Surface s; readonly bool clickable; int[] lastRegion; bool regionWarning, backdropWarning, presentWarning;
+    Surface s, desktop; readonly bool clickable;
+    int[] lastRegion; bool regionWarning, backdropWarning, presentWarning;
+    bool wantedVisible, shown; int lastAlpha = -1;
+    int lastX = int.MinValue, lastY = int.MinValue, lastW, lastH;
     public Layer(bool clickable) { this.clickable = clickable; CreateHandle(new CreateParams { Caption = "Cat Cursor layer", Style = unchecked((int)0x80000000), ExStyle = 0x80000 | 0x8 | 0x80 | 0x08000000 | (clickable ? 0 : 0x20) }); }
-    protected override void WndProc(ref Message m) { if (m.Msg == 0x14) { m.Result = (IntPtr)1; return; } if (!clickable && m.Msg == 0x84) { m.Result = (IntPtr)(-1); return; } if (!clickable && m.Msg == 0x21) { m.Result = (IntPtr)3; return; } base.WndProc(ref m); }
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == 0x14) { m.Result = (IntPtr)1; return; }
+        if (m.Msg == 0x0F)
+        {
+            // Ordinary GDI painting + a color key, not UpdateLayeredWindow's
+            // per-pixel alpha surface. Repaints after occlusion use the last RGB frame.
+            var dc = Native.BeginPaint(m.HWnd, out var paint);
+            try { if (dc != IntPtr.Zero && desktop != null) Native.BitBlt(dc, 0, 0, desktop.w, desktop.h, desktop.dc, 0, 0, 0x00CC0020); }
+            finally { Native.EndPaint(m.HWnd, ref paint); }
+            m.Result = IntPtr.Zero; return;
+        }
+        if (!clickable && m.Msg == 0x84) { m.Result = (IntPtr)(-1); return; }
+        if (!clickable && m.Msg == 0x21) { m.Result = (IntPtr)3; return; }
+        base.WndProc(ref m);
+    }
     public Surface Canvas(int w, int h) { if (s == null || s.w != w || s.h != h) { s?.Dispose(); s = new Surface(w, h); } return s; }
+    void Visible(bool on)
+    {
+        if (shown == on) return;
+        Native.ShowWindow(Handle, on ? 8 : 0); shown = on;
+        if (on) Repaint();
+    }
+    void Repaint() { Native.InvalidateRect(Handle, IntPtr.Zero, false); Native.UpdateWindow(Handle); }
     public void Present(int x, int y, double alpha)
     {
-        var at = new Native.POINT { x = x, y = y }; var zero = new Native.POINT(); var size = new Native.SIZE { w = s.w, h = s.h };
-        var b = new Native.BLEND { alpha = (byte)Math.Round(255 * Math.Max(0, Math.Min(1, alpha))), format = 1 };
+        int opacity = (int)Math.Round(255 * Math.Max(0, Math.Min(1, alpha)));
+        if (opacity == 0) { Visible(false); lastAlpha = 0; return; }
         s.PrepareForPresentation();
         if (s.RecoveredOpaqueBackdrop && !backdropWarning)
         {
             backdropWarning = true;
-            Program.RenderNote("Recovered opaque black pixels at all four canvas corners.");
+            Program.RenderNote("Recovered near-black opaque backdrop at all four canvas corners.");
         }
-        // A layered window's alpha is normally sufficient. A physical window region
-        // also excludes every empty pixel even if desktop composition ignores alpha.
-        // Don't change the region on invisible frames, or when the silhouette is unchanged.
-        if (b.alpha != 0)
+        if (desktop == null || desktop.w != s.w || desktop.h != s.h)
         {
-            var next = s.VisibleRegion();
-            if (lastRegion == null || !lastRegion.SequenceEqual(next))
+            desktop?.Dispose(); desktop = new Surface(s.w, s.h);
+        }
+        s.CopyDesktopKeyTo(desktop);
+        // Color key is an independent transparency mechanism even when the
+        // desktop compositor drops the alpha channel. Global opacity still works.
+        if (lastAlpha != opacity)
+        {
+            if (!Native.SetLayeredWindowAttributes(Handle, Surface.DesktopKey, (byte)opacity, 3))
             {
-                IntPtr region = next[2] == 0 ? Native.CreateRectRgn(0, 0, 0, 0) :
-                    Native.ExtCreateRegion(IntPtr.Zero, (uint)(next.Length * sizeof(int)), next);
-                if (region != IntPtr.Zero && Native.SetWindowRgn(Handle, region, true) != 0) lastRegion = next;
-                else
-                {
-                    if (region != IntPtr.Zero) Native.DeleteObject(region);
-                    if (!regionWarning) { regionWarning = true; Program.RenderNote("Could not set transparent window region."); }
-                }
+                if (!presentWarning) { presentWarning = true; Program.RenderNote("Color-key window setup failed: " + System.Runtime.InteropServices.Marshal.GetLastWin32Error()); }
+                Visible(false); return; // never display a rectangular unkeyed window
+            }
+            lastAlpha = opacity;
+        }
+        if (lastX != x || lastY != y || lastW != s.w || lastH != s.h)
+        {
+            if (!Native.SetWindowPos(Handle, IntPtr.Zero, x, y, s.w, s.h, 0x0014)) { Visible(false); return; }
+            lastX = x; lastY = y; lastW = s.w; lastH = s.h;
+        }
+        // Apply the silhouette after the window has its final size, before
+        // painting, without requesting an intermediate background redraw.
+        var next = s.VisibleRegion(Surface.DesktopAlphaCutoff);
+        if (lastRegion == null || !lastRegion.SequenceEqual(next))
+        {
+            IntPtr region = next[2] == 0 ? Native.CreateRectRgn(0, 0, 0, 0) :
+                Native.ExtCreateRegion(IntPtr.Zero, (uint)(next.Length * sizeof(int)), next);
+            if (region != IntPtr.Zero && Native.SetWindowRgn(Handle, region, false) != 0) lastRegion = next;
+            else
+            {
+                if (region != IntPtr.Zero) Native.DeleteObject(region);
+                if (!regionWarning) { regionWarning = true; Program.RenderNote("Could not set desktop silhouette region."); }
+                // No stale silhouette: color key still protects the background.
+                Native.SetWindowRgn(Handle, IntPtr.Zero, false); lastRegion = null;
             }
         }
-        if (!Native.UpdateLayeredWindow(Handle, IntPtr.Zero, ref at, ref size, s.dc, ref zero, 0, ref b, 2) && !presentWarning)
-        {
-            presentWarning = true;
-            Program.RenderNote("UpdateLayeredWindow failed: " + System.Runtime.InteropServices.Marshal.GetLastWin32Error());
-        }
+        Repaint();
+        if (wantedVisible) Visible(true);
     }
-    public void Show(bool on) => Native.ShowWindow(Handle, on ? 8 : 0);
-    public void Raise() => Native.SetWindowPos(Handle, (IntPtr)(-1), 0, 0, 0, 0, 0x413);        // other always-on-top windows may have covered us
-    public void Dispose() { DestroyHandle(); s?.Dispose(); s = null; }
+    public void Show(bool on) { wantedVisible = on; Visible(on && lastAlpha > 0 && desktop != null); }
+    public void Raise() { if (shown) Native.SetWindowPos(Handle, (IntPtr)(-1), 0, 0, 0, 0, 0x413); }
+    public void Dispose() { DestroyHandle(); desktop?.Dispose(); s?.Dispose(); desktop = null; s = null; }
 }
 
 /// Hears clicks and scrolling anywhere on the screen. It never registers for the keyboard.
