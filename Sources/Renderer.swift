@@ -125,6 +125,10 @@ static float4 shade(float2 at, constant U &u, constant Prim *pr) {
     else if (part == 11) col = float3(.985, .98, .96) * mix(.9, 1.0, clamp(nrm.y + .8, 0.0, 1.0));
     else if (part == 13) col = mix(u.fur2.rgb, mix(u.fur2.rgb, u.fur.rgb, .7), smoothstep(.72, .96, T));
     else if (part == 14) col = u.fur2.rgb;
+    else if (part == 15) col = u.fur.rgb * mix(.72, 1.05, clamp(nrm.y * .5 + .5, 0.0, 1.0));
+    else if (part == 16) col = u.fur2.rgb;
+    else if (part == 17) col = u.inner.rgb;
+    else if (part == 18) col = u.acc.rgb;
     if (part == 11 && u.p2.z < 5 && u.p3.w == 1) col = float3(.95, .75, .25) * mix(.8, 1.05, clamp(nrm.y + .7, 0.0, 1.0));
 
     // Gently darker towards the ground, which gives light coats some volume

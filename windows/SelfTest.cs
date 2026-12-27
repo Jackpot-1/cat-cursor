@@ -75,6 +75,13 @@ static class SelfTest
             var rig = Rig.Build(anim.pose, hedgehog, -1.7f, anim.eyes, -1, 0.4f);
             Check("hedgehog " + act + ": quill geometry", rig.prims.Count(p => p.info.x == (int)Part.quill) == 35 && rig.prims.Count < 100 && rig.prims.All(p => !float.IsNaN(p.a.x) && !float.IsInfinity(p.a.x) && !float.IsNaN(p.b.y) && !float.IsInfinity(p.b.y)));
         }
+        foreach (var character in Style.Builtins.Where(x => x.animal == Animal.godzilla || x.animal == Animal.vader))
+        foreach (Act act in Enum.GetValues(typeof(Act)))
+        {
+            var anim = new Animator(); anim.play(act); anim.seek(0.4f);
+            var rig = Rig.Build(anim.pose, character, -1.7f, anim.eyes, -1, 0.4f);
+            Check(character.id + " " + act + ": figure and attack anchor", rig.prims.Count > 10 && rig.prims.Count < 100 && rig.prims.All(p => !float.IsNaN(p.a.x) && !float.IsInfinity(p.a.x) && !float.IsNaN(p.b.y) && !float.IsInfinity(p.b.y)) && !float.IsNaN(rig.attackBase.x) && !float.IsInfinity(rig.attackBase.x) && !float.IsNaN(rig.attackBase.y) && !float.IsInfinity(rig.attackBase.y));
+        }
         var js = new System.Web.Script.Serialization.JavaScriptSerializer(); int lost = 0;
         for (int i = 0; i < 200; i++) { var r = Style.Surprise(); if (Style.FromJson(js.Deserialize<Dictionary<string, object>>(js.Serialize(r.ToJson()))).Key != r.Key) lost++; } Check("styles survive saving", lost == 0, lost);
         var mac = Style.FromJson(js.Deserialize<Dictionary<string, object>>("{\"id\":\"X\",\"name\":\"From a Mac\",\"animal\":\"fox\",\"pattern\":2,\"accessory\":\"bow\",\"fluff\":2.4000000953674316,\"nose\":true,\"emoji\":\"\U0001F438\"}")); Check("opens a style made on a Mac", mac.animal == Animal.fox && mac.pattern == Pattern.tuxedo && mac.accessory == Accessory.bow && mac.nose);
