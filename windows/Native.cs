@@ -87,6 +87,7 @@ static class Native
     [DllImport("dwmapi.dll")] public static extern int DwmFlush();
     [DllImport("shell32.dll")] public static extern int SHQueryUserNotificationState(out int state);
     [DllImport("winmm.dll")] public static extern uint timeBeginPeriod(uint ms);
+    [DllImport("winmm.dll")] public static extern uint timeEndPeriod(uint ms);
 
     public static double Scale(POINT p) => GetDpiForMonitor(MonitorFromPoint(p, 2), 0, out var x, out _) == 0 && x > 0 ? x / 96.0 : 1;
 }
@@ -187,7 +188,8 @@ static class SystemVolume
         [PreserveSig] int SetChannelVolumeLevel(int c, float db, IntPtr ctx); [PreserveSig] int SetChannelVolumeLevelScalar(int c, float v, IntPtr ctx); [PreserveSig] int GetChannelVolumeLevel(int c, out float db); [PreserveSig] int GetChannelVolumeLevelScalar(int c, out float v);
         [PreserveSig] int SetMute(bool m, IntPtr ctx); [PreserveSig] int GetMute(out bool m);
     }
-    static IEnumerator all;
+    [ThreadStatic] static IEnumerator all;
+    public static void Close() { var old = all; all = null; if (old != null) try { Marshal.ReleaseComObject(old); } catch (Exception e) { Program.RenderNote("Audio COM cleanup: " + e.Message); } }
     public static float? Read()
     {
         try
@@ -198,7 +200,7 @@ static class SystemVolume
             if (hr != 0) return null;
             var v = (IVolume)o; v.GetMute(out var mute); v.GetMasterVolumeLevelScalar(out var x); Marshal.ReleaseComObject(o); return mute ? 0 : x;
         }
-        catch (COMException) { all = null; return null; }
+        catch (COMException) { Close(); return null; }
     }
 }
 

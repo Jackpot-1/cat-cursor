@@ -13,9 +13,11 @@ class Layer : NativeWindow, IDisposable
     int[] lastRegion; bool regionWarning, backdropWarning, presentWarning;
     bool wantedVisible, shown; int lastAlpha = -1;
     int lastX = int.MinValue, lastY = int.MinValue, lastW, lastH;
+    public bool ThemeChanged { get; set; }
     public Layer(bool clickable) { this.clickable = clickable; CreateHandle(new CreateParams { Caption = "Cat Cursor layer", Style = unchecked((int)0x80000000), ExStyle = 0x80000 | 0x8 | 0x80 | 0x08000000 | (clickable ? 0 : 0x20) }); }
     protected override void WndProc(ref Message m)
     {
+        if (m.Msg == 0x031A) ThemeChanged = true;
         if (m.Msg == 0x14) { m.Result = (IntPtr)1; return; }
         if (m.Msg == 0x0F)
         {
@@ -197,15 +199,27 @@ sealed class Overlay
     /// Self-test only: replaces the real mouse, and sees every finished frame.
     public Func<double, MouseSample?> script; public Func<Hearing> hearing = Reach.Now; public Action<double, Surface, Follower> watch; public Action done;
     public Exception failed;
+    // Self-test hooks: deliberately stall the render worker and count recoveries.
+    internal Action<Animator> renderDelayForTest;
+    internal int renderRecoveries, uiTicks;
+    string stage = "starting"; long heartbeat;
+    void Mark(string name) { Volatile.Write(ref stage, name); Interlocked.Exchange(ref heartbeat, System.Diagnostics.Stopwatch.GetTimestamp()); }
 
     public Overlay(Model m) { model = m; }
     public void Start()
     {
-        if (thread != null) return;
-        stop = false; thread = new Thread(() => { try { Loop(); } catch (Exception e) { failed = e; SystemPointer.Restore(true); Program.Oops(e); } }) { IsBackground = true, Name = "cat" };
+        if (thread != null && thread.IsAlive) return;
+        stop = false; failed = null; Mark("starting"); thread = new Thread(() => { try { Loop(); } catch (Exception e) { failed = e; SystemPointer.Restore(true); Program.Oops(e); } finally { Native.timeEndPeriod(1); } }) { IsBackground = true, Name = "cat" };
         thread.SetApartmentState(ApartmentState.STA); thread.Start();
     }
-    public void Stop() { if (thread == null) return; stop = true; if (Thread.CurrentThread != thread) thread.Join(3000); thread = null; HasYarn = false; SystemPointer.Restore(); }
+    public void Stop()
+    {
+        if (thread == null) return;
+        stop = true;
+        // Never clear the stop flag for an old live window thread.
+        if (Thread.CurrentThread != thread && !thread.Join(3000)) { Program.RenderNote("Overlay stop timed out at " + Volatile.Read(ref stage)); return; }
+        thread = null; HasYarn = false; SystemPointer.Restore();
+    }
     public void ToggleYarn() => todo.Enqueue(() => { if (yarn.Present) yarn.Remove(); else yarn.Toss(); });
 
     static bool Down(int key) => (Native.GetAsyncKeyState(key) & 0x8000) != 0;
@@ -213,17 +227,37 @@ sealed class Overlay
     void Loop()
     {
         Native.timeBeginPeriod(1);
-        using (var win = new Layer(false)) using (var ears = new Ears()) using (var wheel = new WheelListener())
+        int warned = 0;
+        Mark("creating desktop window");
+        using (var watchdog = new System.Threading.Timer(_ =>
+        {
+            double age = (System.Diagnostics.Stopwatch.GetTimestamp() - Interlocked.Read(ref heartbeat)) / (double)System.Diagnostics.Stopwatch.Frequency;
+            if (age > 3)
+            {
+                if (Interlocked.Exchange(ref warned, 1) == 0) Program.RenderNote("Overlay message thread stalled at [" + Volatile.Read(ref stage) + "] during " + (follower?.anim.act.ToString() ?? "startup") + " for " + age.ToString("0.0") + "s");
+            }
+            else Interlocked.Exchange(ref warned, 0);
+        }, null, 1000, 1000))
+        using (var win = new Layer(false)) using (var ears = new Ears()) using (var wheel = new WheelListener()) using (var audio = new DesktopVolume())
         {
             yarn = new Yarn(); follower = new Follower();
             Native.GetCursorPos(out var at); double S = Native.Scale(at), before = 0, slow = 1, raise = 0, fade = 1, scripted = 0;
             follower.jump(new P2(at.x / S + 60, -at.y / S + 30)); win.Canvas(8, 8).Clear(); win.Present(at.x, at.y, 0); win.Show(true);
-            float? volume = SystemVolume.Read(), said = null; bool busy = false, menu = false, typing = false, away = false, swapped = false, deaf = false; uint lastInput = 0; double typingLeft = 0; Native.POINT lastMouse = at; string pointer = "";
+            float? volume = null, said = null; bool busy = false, menu = false, typing = false, away = false, swapped = false, deaf = false; uint lastInput = 0; double typingLeft = 0; Native.POINT lastMouse = at; string pointer = "";
             var clock = System.Diagnostics.Stopwatch.StartNew();
+            DesktopFrames frames = new DesktopFrames(false, renderDelayForTest);
+            bool recovered = false, haveFrame = false, softwareWarning = false;
+            double retryAfter = 0;
+            float displayScale = 1; int displayW = 0, displayH = 0, shownX = int.MinValue, shownY = int.MinValue;
+            double shownAlpha = -1;
+            try
+            {
             while (!stop)
             {
-                while (Native.PeekMessage(out var msg, IntPtr.Zero, 0, 0, 1)) { Native.TranslateMessage(ref msg); Native.DispatchMessage(ref msg); }
-                while (todo.TryDequeue(out var job)) job();
+                Mark("pumping window messages"); Interlocked.Increment(ref uiTicks);
+                int messages = 0;
+                while (messages++ < 128 && Native.PeekMessage(out var msg, IntPtr.Zero, 0, 0, 1)) { Native.TranslateMessage(ref msg); Native.DispatchMessage(ref msg); }
+                Mark("queued desktop actions"); while (todo.TryDequeue(out var job)) job();
                 double now = clock.Elapsed.TotalSeconds, dt = Math.Max(0.001, Math.Min(0.05, now - before)); before = now; slow += dt; raise += dt;
                 if (Native.GetCursorPos(out var spot)) at = spot;       // refused on the permission screen: stay where we were
                 var ci = new Native.CURSORINFO { size = System.Runtime.InteropServices.Marshal.SizeOf(typeof(Native.CURSORINFO)) }; bool known = Native.GetCursorInfo(ref ci);
@@ -232,13 +266,13 @@ sealed class Overlay
                 {
                     slow = 0; swapped = Native.GetSystemMetrics(23) != 0;
                     double s2 = Native.Scale(at); if (s2 != S) { follower.jump(new P2(follower.pos.x * S / s2, follower.pos.y * S / s2)); S = s2; }     // moved to a screen with another zoom level
-                    var v = SystemVolume.Read(); if (v is float a && volume is float b && Math.Abs(a - b) > 0.004f) said = a; volume = v;
+                    Mark("checking desktop state"); var v = audio.Read(); if (v is float a && volume is float b && Math.Abs(a - b) > 0.004f) said = a; volume = v;
                     busy = !model.set.hidePointer && known && (ci.cursor == SystemPointer.Starting || ci.cursor == SystemPointer.Wait);
                     var gt = new Native.GUITHREAD { size = System.Runtime.InteropServices.Marshal.SizeOf(typeof(Native.GUITHREAD)) };
                     menu = Native.GetGUIThreadInfo(0, ref gt) && (gt.flags & 0x14) != 0;
                     away = script == null && Native.SHQueryUserNotificationState(out int q) == 0 && q == 3;       // a full-screen game
                     var hears = script == null ? hearing() : Hearing.all; deaf = hears != Hearing.all; away |= hears == Hearing.elsewhere;
-                    if (!away) win.Raise();     // the taskbar comes forward whenever it is used
+                    if (!away && raise > 1) { Mark("raising window"); win.Raise(); raise = 0; }
                 }
                 // Prefer the wheel-message total when present, avoiding double counting raw input in the same frame.
                 double wheelScroll = wheel.Drain();
@@ -249,7 +283,7 @@ sealed class Overlay
                 bool typed = lastInput != 0 && li.time != lastInput && !mouseChanged;
                 lastInput = li.time; lastMouse = at;
                 MouseSample m;
-                if (script != null) { scripted += dt; if (!(script(scripted) is MouseSample x)) { done?.Invoke(); return; } m = x; }
+                if (script != null) { if (haveFrame) scripted += dt; if (!(script(scripted) is MouseSample x)) { done?.Invoke(); return; } m = x; }
                 else
                 {
                     m = new MouseSample { p = new P2(at.x / S, -at.y / S), left = Down(swapped ? 2 : 1), right = Down(swapped ? 1 : 2), other = Down(4), leftClicks = swapped ? ears.right : ears.left, rightClicks = swapped ? ears.left : ears.right, otherClicks = ears.other, scroll = scrollDelta, volume = said, busy = busy, small = menu, typed = typed };
@@ -259,36 +293,81 @@ sealed class Overlay
                 if (typed && !deaf && model.set.hideTyping && follower.idle > 0.3) typingLeft = 0.8;
                 ears.left = ears.right = ears.other = ears.events = 0; ears.scroll = 0;
 
-                double k = model.set.size / 100; follower.size = k; follower.allowSleep = model.set.naps; follower.toy = Toys.Read(model.set.toy); follower.anim.animal = model.Current.animal;
+                Mark("animation step"); double k = model.set.size / 100; follower.size = k; follower.allowSleep = model.set.naps; follower.toy = Toys.Read(model.set.toy); follower.anim.animal = model.Current.animal;
                 var was = follower.pos; follower.step(dt, m);
                 if (script == null && follower.cue is Act cue) model.Sound(cue);
                 if (mouseChanged || follower.idle < 0.05 || follower.anim.act == Act.roll || deaf || !model.set.hideTyping) typingLeft = 0;
                 typing = model.set.hideTyping && typingLeft > 0 && follower.anim.act != Act.roll;
 
-                // The arrow becomes the dot. Asked again now and then, because Windows reloads its pointers when the theme changes.
+                // Only update the system cursor on a real change. Replacing all Windows
+                // cursors every two seconds can block desktop message processing.
                 string want = script != null || !model.set.hidePointer || away ? "own" : (model.set.showDot ? "dot" : "none") + S;
-                if (want != pointer || raise > 2) { if (want == "own") SystemPointer.Restore(); else SystemPointer.Replace(want.StartsWith("dot"), S); pointer = want; }
-                if (raise > 2) raise = 0;
+                if (want != pointer || win.ThemeChanged) { win.ThemeChanged = false; Mark("changing system cursor"); if (want == "own") SystemPointer.Restore(); else SystemPointer.Replace(want.StartsWith("dot"), S); pointer = want; }
 
                 fade += ((away ? 0 : typing ? 0.55 : 1) - fade) * (1 - Math.Exp(-10 * dt));
                 double z = S * k * follower.shrink, x0 = follower.pos.x * S - Rig.OriginX * z, y0 = -follower.pos.y * S + Rig.OriginY * z;
                 int left = (int)Math.Floor(x0), bottom = (int)Math.Ceiling(y0), w = (int)Math.Ceiling(Rig.CanvasW * z) + 1, h = (int)Math.Ceiling(Rig.CanvasH * z) + 1;
-                if (fade > 0.01 || script != null)
+                Mark("collecting rendered frame");
+                var result = frames.Take();
+                bool newFrame = result != null && result.error == null && result.pixels != null;
+                if (newFrame)
                 {
-                    var c = win.Canvas(w, h); Still.Live(c, follower.anim, model.Current, (float)z, (float)((left - x0) / z), (float)((y0 - bottom) / z));
-                    win.Present(left, bottom - h, fade * model.set.opacity); watch?.Invoke(scripted, c, follower);
+                    var canvas = win.Canvas(result.w, result.h);
+                    Native.GdiFlush();
+                    System.Runtime.InteropServices.Marshal.Copy(result.pixels, 0, canvas.bits, result.pixels.Length);
+                    displayScale = result.scale; displayW = result.w; displayH = result.h; haveFrame = true;
+                    softwareWarning = false;
                 }
-                else win.Present(left, bottom - h, 0);
-                yarn.Step(dt, at, m.left, S); HasYarn = yarn.Present;
+                // The driver may hang inside a native call (not just Map). Do
+                // not block the HWND, or join the old worker. One replacement
+                // on WARP is enough; never create unbounded abandoned workers.
+                double age = frames.BusySeconds;
+                if (!recovered && (result?.error != null || age > (haveFrame ? 4 : 12)))
+                {
+                    Program.RenderNote("Desktop renderer " + (result?.error != null ? "failed: " + result.error.Message : "stalled for " + age.ToString("0.0") + "s") +
+                        " during " + follower.anim.act + "; switching independent worker to WARP.");
+                    frames.Dispose(); frames = new DesktopFrames(true); recovered = true; Interlocked.Increment(ref renderRecoveries);
+                }
+                else if (recovered && (result?.error != null || age > 12))
+                {
+                    if (!softwareWarning)
+                    {
+                        Program.RenderNote("Desktop WARP renderer unavailable during " + follower.anim.act + ": " +
+                            (result?.error?.Message ?? "native render has not returned")); softwareWarning = true;
+                    }
+                    if (result?.error != null) retryAfter = now + 2;
+                }
+
+                double opacity = fade > 0.01 || script != null ? fade * model.set.opacity : 0;
+                if (haveFrame)
+                {
+                    // The last good frame still follows the pointer if rendering
+                    // is slow. A completed snapshot replaces it, never a blank.
+                    int px = (int)Math.Floor(follower.pos.x * S - Rig.OriginX * displayScale);
+                    int py = (int)Math.Ceiling(-follower.pos.y * S + Rig.OriginY * displayScale) - displayH;
+                    if (newFrame || px != shownX || py != shownY || Math.Abs(opacity - shownAlpha) > 0.003)
+                    {
+                        Mark("presenting desktop frame");
+                        win.Present(px, py, opacity);
+                        shownX = px; shownY = py; shownAlpha = opacity;
+                    }
+                    if (newFrame) watch?.Invoke(scripted, win.Canvas(displayW, displayH), follower);
+                }
+                // Submit only after the completed frame has been copied, keeping
+                // the worker's reusable buffer owned by exactly one thread.
+                if (opacity > 0.01 && now >= retryAfter)
+                    frames.Submit(follower.anim, model.Current, w, h, (float)z, (float)((left - x0) / z), (float)((y0 - bottom) / z));
+                Mark("yarn update"); yarn.Step(dt, at, m.left, S); HasYarn = yarn.Present;
 
                 // Napping costs next to nothing: drop the frame rate when little is happening.
                 bool quiet = follower.idle > 1.5 && M.hypot(follower.pos.x - was.x, follower.pos.y - was.y) < 0.05 && !yarn.Moving && follower.anim.act != Act.play;
                 if (script != null) Thread.Sleep(8);
                 else if (follower.anim.act == Act.sleep && follower.idle > 45 || fade < 0.01) Thread.Sleep(55);
                 else if (quiet) Thread.Sleep(26);
-                else if (Native.DwmFlush() != 0) Thread.Sleep(15);
+                else Thread.Sleep(15); // never wait for the desktop compositor on the message thread
             }
-            yarn.Remove();
+            }
+            finally { frames.Dispose(); yarn.Remove(); }
         }
     }
 }
