@@ -191,10 +191,17 @@ sealed class Studio : Window
     void Tick(object o, EventArgs e)
     {
         var now = ((RenderingEventArgs)e).RenderingTime; if (now == last || WindowState == WindowState.Minimized) return;
-        float dt = last == TimeSpan.Zero ? 1 / 60f : M.clamp((float)(now - last).TotalSeconds, 0.001f, 0.05f); last = now;
+        bool software = Renderer.Shared.Software;
+        // The studio is a preview, not the desktop overlay. Leave time for input and WPF
+        // layout, especially while WARP and the software compositor share the CPU.
+        double interval = software ? 1.0 / 20 : 1.0 / 30;
+        if (last != TimeSpan.Zero && (now - last).TotalSeconds < interval - 0.001) return;
+        float dt = last == TimeSpan.Zero ? 1 / 30f : M.clamp((float)(now - last).TotalSeconds, 0.001f, 0.10f); last = now;
         anim.gait = act == Act.run ? 2.7f : 1.5f; anim.step(dt);
         if (act.Duration() != null && anim.finished) Play(Act.idle);
-        double z = 436 / 240.0 * VisualTreeHelper.GetDpi(this).DpiScaleX; int w = (int)(240 * z), h = (int)(220 * z);
+        double z = 436 / 240.0 * VisualTreeHelper.GetDpi(this).DpiScaleX;
+        if (software) z = Math.Min(z, 320 / 240.0); // smaller preview only; WPF still displays it at the same size
+        int w = (int)(240 * z), h = (int)(220 * z);
         if (canvas == null || canvas.w != w) { canvas?.Dispose(); canvas = new Surface(w, h); frame = new WriteableBitmap(w, h, 96, 96, PixelFormats.Pbgra32, null); stage.Source = frame; }
         Still.Live(canvas, anim, model.Current, (float)z, 0, 0, bones);
         Native.GdiFlush(); frame.WritePixels(new Int32Rect(0, 0, w, h), canvas.bits, w * h * 4, w * 4);

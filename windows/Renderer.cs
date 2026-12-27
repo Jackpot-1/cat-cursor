@@ -131,11 +131,17 @@ sealed class Surface : IDisposable
 }
 
 /// Draws the cat with Direct3D 11, which every Windows 10 and 11 has. Without a graphics card it falls back to the processor.
-sealed unsafe class Renderer
+sealed unsafe class Renderer : IDisposable
 {
     static Renderer shared; static readonly object gate = new object();
     public static Renderer Shared { get { lock (gate) return shared ?? (shared = new Renderer()); } }
     public bool Software { get; private set; }
+    bool failNextDrawForTest;
+    const int StillDrawing = unchecked((int)0x887A000A);
+    sealed class GraphicsDeviceException : InvalidOperationException
+    {
+        public GraphicsDeviceException(int hr, string what) : base(what + " failed (0x" + hr.ToString("X8") + ")") { HResult = hr; }
+    }
 
     IntPtr dev, ctx, vs, ps, cbU, cbP;
     sealed class Target { public int w, h; public IntPtr tex, rtv, staging; public long used; }
@@ -150,26 +156,53 @@ sealed unsafe class Renderer
     [DllImport("d3dcompiler_47.dll")] static extern int D3DCompile(byte[] src, IntPtr n, string name, IntPtr defines, IntPtr include, string entry, string target, uint f1, uint f2, out IntPtr code, out IntPtr errors);
 
     static void* Fn(IntPtr o, int i) => (*(void***)o)[i];
-    static void Ok(int hr, string what) { if (hr < 0) throw new InvalidOperationException(what + " failed (0x" + hr.ToString("X8") + ")"); }
+    static void Ok(int hr, string what) { if (hr < 0) throw new GraphicsDeviceException(hr, what); }
     static void Release(ref IntPtr p) { if (p != IntPtr.Zero) { Marshal.Release(p); p = IntPtr.Zero; } }
 
-    Renderer() { Create(); }
-    void Create()
+    Renderer(bool forceSoftware = false)
     {
-        // 1 = graphics card, 5 = WARP, Windows' own software renderer
-        int hr = D3D11CreateDevice(IntPtr.Zero, 1, IntPtr.Zero, 0x20, IntPtr.Zero, 0, 7, out dev, out _, out ctx);
-        Software = hr < 0;
-        if (hr < 0) Ok(D3D11CreateDevice(IntPtr.Zero, 5, IntPtr.Zero, 0x20, IntPtr.Zero, 0, 7, out dev, out _, out ctx), "Starting Direct3D 11");
-        IntPtr a = Compile("vs", "vs_4_0"), b = Compile("fs", "ps_4_0"), s;
-        Ok(((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, IntPtr, IntPtr, IntPtr*, int>)Fn(dev, 12))(dev, Ptr(a), Size(a), IntPtr.Zero, &s), "Vertex shader"); vs = s;
-        Ok(((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, IntPtr, IntPtr, IntPtr*, int>)Fn(dev, 15))(dev, Ptr(b), Size(b), IntPtr.Zero, &s), "Pixel shader"); ps = s;
-        Release(ref a); Release(ref b);
-        cbU = Buffer(sizeof(Uniforms)); cbP = Buffer(sizeof(Prim) * 100);
+        bool warp = forceSoftware || Environment.GetEnvironmentVariable("CATCURSOR_FORCE_WARP") == "1";
+        try { Create(warp); }
+        catch (GraphicsDeviceException e) when (!warp)
+        {
+            Program.RenderNote("Hardware Direct3D initialization failed; using WARP. " + e.Message);
+            Create(true);
+        }
     }
-    void Reset()        // the graphics driver was updated or crashed: start over
+
+    void Create(bool warp)
+    {
+        // Do not probe a failed hardware device again when recovering.
+        Software = warp;
+        IntPtr a = IntPtr.Zero, b = IntPtr.Zero, shader;
+        try
+        {
+            Ok(D3D11CreateDevice(IntPtr.Zero, warp ? 5 : 1, IntPtr.Zero, 0x20, IntPtr.Zero, 0, 7, out dev, out _, out ctx),
+                warp ? "Starting WARP Direct3D 11" : "Starting hardware Direct3D 11");
+            a = Compile("vs", "vs_4_0"); b = Compile("fs", "ps_4_0");
+            Ok(((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, IntPtr, IntPtr, IntPtr*, int>)Fn(dev, 12))(dev, Ptr(a), Size(a), IntPtr.Zero, &shader), "Vertex shader"); vs = shader;
+            Ok(((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, IntPtr, IntPtr, IntPtr*, int>)Fn(dev, 15))(dev, Ptr(b), Size(b), IntPtr.Zero, &shader), "Pixel shader"); ps = shader;
+            cbU = Buffer(sizeof(Uniforms)); cbP = Buffer(sizeof(Prim) * 100);
+        }
+        catch { DisposeDevice(); throw; }
+        finally { Release(ref a); Release(ref b); }
+    }
+
+    void DisposeDevice()
     {
         foreach (var t in targets) Free(t);
-        targets.Clear(); Release(ref cbU); Release(ref cbP); Release(ref vs); Release(ref ps); Release(ref ctx); Release(ref dev); Create();
+        targets.Clear(); Release(ref cbU); Release(ref cbP); Release(ref vs); Release(ref ps); Release(ref ctx); Release(ref dev);
+    }
+    public void Dispose() { lock (this) DisposeDevice(); }
+
+    int DeviceReason() => dev == IntPtr.Zero ? 0 : ((delegate* unmanaged[Stdcall]<IntPtr, int>)Fn(dev, 39))(dev);
+    void Recover(GraphicsDeviceException failure)
+    {
+        int reason = DeviceReason();
+        Program.RenderNote((Software ? "WARP render failed; recreating WARP. " : "Hardware render failed; switching to WARP. ") +
+            failure.Message + "; device removal reason 0x" + reason.ToString("X8"));
+        DisposeDevice();
+        Create(true);
     }
     static IntPtr Ptr(IntPtr blob) => ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr>)Fn(blob, 3))(blob);
     static IntPtr Size(IntPtr blob) => ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr>)Fn(blob, 4))(blob);
@@ -177,7 +210,12 @@ sealed unsafe class Renderer
     {
         byte[] src; using (var r = Assembly.GetExecutingAssembly().GetManifestResourceStream("cat.hlsl")) using (var m = new MemoryStream()) { r.CopyTo(m); src = m.ToArray(); }
         int hr = D3DCompile(src, (IntPtr)src.Length, "cat.hlsl", IntPtr.Zero, IntPtr.Zero, entry, target, 1 << 15, 0, out var code, out var err);
-        if (hr < 0) throw new InvalidOperationException("Shader: " + (err == IntPtr.Zero ? hr.ToString("X8") : Marshal.PtrToStringAnsi(Ptr(err))));
+        if (hr < 0)
+        {
+            string message = "Shader: " + (err == IntPtr.Zero ? hr.ToString("X8") : Marshal.PtrToStringAnsi(Ptr(err)));
+            Release(ref err); Release(ref code);
+            throw new InvalidOperationException(message); // real shader compilation errors remain visible
+        }
         Release(ref err); return code;
     }
     IntPtr Buffer(int size)
@@ -195,11 +233,15 @@ sealed unsafe class Renderer
             t = new Target { w = w, h = h }; IntPtr p;
             var make = (delegate* unmanaged[Stdcall]<IntPtr, Tex2D*, IntPtr, IntPtr*, int>)Fn(dev, 5);
             var d = new Tex2D { w = w, h = h, mips = 1, array = 1, format = 87, sampleCount = 1, bind = 0x20 };       // BGRA, render target
-            Ok(make(dev, &d, IntPtr.Zero, &p), "Texture"); t.tex = p;
-            d.usage = 3; d.bind = 0; d.cpu = 0x20000;                                                                  // staging, readable
-            Ok(make(dev, &d, IntPtr.Zero, &p), "Readback texture"); t.staging = p;
-            Ok(((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, IntPtr, IntPtr*, int>)Fn(dev, 9))(dev, t.tex, IntPtr.Zero, &p), "Render target"); t.rtv = p;
-            targets.Add(t);
+            try
+            {
+                Ok(make(dev, &d, IntPtr.Zero, &p), "Texture"); t.tex = p;
+                d.usage = 3; d.bind = 0; d.cpu = 0x20000; // staging, readable
+                Ok(make(dev, &d, IntPtr.Zero, &p), "Readback texture"); t.staging = p;
+                Ok(((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, IntPtr, IntPtr*, int>)Fn(dev, 9))(dev, t.tex, IntPtr.Zero, &p), "Render target"); t.rtv = p;
+                targets.Add(t);
+            }
+            catch { Free(t); throw; }
         }
         t.used = ++clock; return t;
     }
@@ -209,20 +251,54 @@ sealed unsafe class Renderer
     {
         lock (this)
         {
-            if (!Try(f, to, scale, ox, oy)) { Reset(); if (!Try(f, to, scale, ox, oy)) throw new InvalidOperationException("The graphics driver stopped responding"); }
+            try { RenderFrame(f, to, scale, ox, oy); }
+            catch (GraphicsDeviceException e)
+            {
+                Recover(e);
+                // One bounded retry. Do not mask a persistent failure or loop forever.
+                try { RenderFrame(f, to, scale, ox, oy); }
+                catch (GraphicsDeviceException retry)
+                {
+                    throw new InvalidOperationException("WARP rendering failed after device recovery: " + retry.Message, retry);
+                }
+            }
         }
     }
-    bool Try(RigFrame f, Surface to, float scale, float ox, float oy)
+    // Real WARP startup and a simulated device failure exercise the production recovery path.
+    internal static bool TestRecovery(RigFrame f)
     {
+        using (var renderer = new Renderer())
+        using (var surface = new Surface(96, 88))
+        {
+            renderer.failNextDrawForTest = true;
+            renderer.Draw(f, surface, 0.4f);
+            if (!renderer.Software) return false;
+            int visible = 0;
+            for (int y = 0; y < surface.h; y++) for (int x = 0; x < surface.w; x++)
+                if (surface.bmp.GetPixel(x, y).A > 100) visible++;
+            // A second frame uses the same WARP device instead of recreating hardware.
+            renderer.Draw(f, surface, 0.4f);
+            return visible > 10 && renderer.Software && surface.bmp.GetPixel(0, 0).A == 0;
+        }
+    }
+
+    void RenderFrame(RigFrame f, Surface to, float scale, float ox, float oy)
+    {
+        if (failNextDrawForTest)
+        {
+            failNextDrawForTest = false;
+            throw new GraphicsDeviceException(unchecked((int)0x887A0005), "Simulated device removal (test)");
+        }
         var u = f.u; int n = Math.Min(100, f.prims.Count);
         u.view.x = scale; u.view.y = to.h; u.view.z = n; u.headC.x -= ox; u.headC.y -= oy;
         Prim* pr = stackalloc Prim[100];
+        for (int i = 0; i < 100; i++) pr[i] = default; // UpdateSubresource copies the complete constant buffer
         for (int i = 0; i < n; i++)
         {
             var q = f.prims[i];
             q.a.x -= ox; q.a.y -= oy; q.b.x -= ox; q.b.y -= oy; q.sh.x -= ox; q.sh.y -= oy; q.sh.z -= ox; q.sh.w -= oy; pr[i] = q;
         }
-        Target t; try { t = For(to.w, to.h); } catch (InvalidOperationException) { return false; }
+        Target t = For(to.w, to.h);
         var update = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, uint, IntPtr, void*, uint, uint, void>)Fn(ctx, 48);
         update(ctx, cbU, 0, IntPtr.Zero, &u, 0, 0); update(ctx, cbP, 0, IntPtr.Zero, pr, 0, 0);
         IntPtr rtv = t.rtv; IntPtr* cbs = stackalloc IntPtr[2]; cbs[0] = cbU; cbs[1] = cbP;
@@ -235,12 +311,27 @@ sealed unsafe class Renderer
         ((delegate* unmanaged[Stdcall]<IntPtr, uint, uint, IntPtr*, void>)Fn(ctx, 16))(ctx, 0, 2, cbs);
         ((delegate* unmanaged[Stdcall]<IntPtr, uint, uint, void>)Fn(ctx, 13))(ctx, 3, 0);
         ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, IntPtr, void>)Fn(ctx, 47))(ctx, t.staging, t.tex);
+        // Submit once, then poll a nonblocking staging Map instead of letting the
+        // studio dispatcher wait indefinitely on a stalled GPU.
+        ((delegate* unmanaged[Stdcall]<IntPtr, void>)Fn(ctx, 111))(ctx); // ID3D11DeviceContext::Flush
+        var map = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, uint, int, uint, Mapped*, int>)Fn(ctx, 14);
+        var wait = System.Diagnostics.Stopwatch.StartNew();
         Mapped m;
-        if (((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, uint, int, uint, Mapped*, int>)Fn(ctx, 14))(ctx, t.staging, 0, 1, 0, &m) < 0) return false;
-        Native.GdiFlush();
-        for (int y = 0; y < to.h; y++) System.Buffer.MemoryCopy((byte*)m.data + y * m.row, (byte*)to.bits + y * to.w * 4, to.w * 4, to.w * 4);
-        ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, uint, void>)Fn(ctx, 15))(ctx, t.staging, 0);
-        return true;
+        while (true)
+        {
+            int hr = map(ctx, t.staging, 0, 1, 0x100000, &m); // D3D11_MAP_FLAG_DO_NOT_WAIT
+            if (hr != StillDrawing) { Ok(hr, "Readback map"); break; }
+            int reason = DeviceReason(); Ok(reason, "Direct3D device");
+            if (wait.ElapsedMilliseconds > (Software ? 8000 : 3000))
+                throw new GraphicsDeviceException(hr, "Readback timed out");
+            System.Threading.Thread.Sleep(1);
+        }
+        try
+        {
+            Native.GdiFlush();
+            for (int y = 0; y < to.h; y++) System.Buffer.MemoryCopy((byte*)m.data + y * m.row, (byte*)to.bits + y * to.w * 4, to.w * 4, to.w * 4);
+        }
+        finally { ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, uint, void>)Fn(ctx, 15))(ctx, t.staging, 0); }
     }
 }
 

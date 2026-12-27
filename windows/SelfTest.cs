@@ -167,6 +167,10 @@ static class SelfTest
             canvas.PrepareForPresentation();
             Check("normal transparency is not treated as corrupt", !canvas.RecoveredOpaqueBackdrop && canvas.bmp.GetPixel(6, 6).A == 255);
         }
+        var recoveryStyle = Style.Builtins.First(x => x.animal == Animal.hedgehog);
+        var recoveryAnim = new Animator { animal = recoveryStyle.animal };
+        var recoveryRig = Rig.Build(recoveryAnim.pose, recoveryStyle, -2.35f, EyeMode.open, -1, 0);
+        Check("device loss retries on WARP and retains visible transparent pixels", Renderer.TestRecovery(recoveryRig));
         var js = new System.Web.Script.Serialization.JavaScriptSerializer(); int lost = 0;
         for (int i = 0; i < 200; i++) { var r = Style.Surprise(); if (Style.FromJson(js.Deserialize<Dictionary<string, object>>(js.Serialize(r.ToJson()))).Key != r.Key) lost++; } Check("styles survive saving", lost == 0, lost);
         var mac = Style.FromJson(js.Deserialize<Dictionary<string, object>>("{\"id\":\"X\",\"name\":\"From a Mac\",\"animal\":\"fox\",\"pattern\":2,\"accessory\":\"bow\",\"fluff\":2.4000000953674316,\"nose\":true,\"emoji\":\"\U0001F438\"}")); Check("opens a style made on a Mac", mac.animal == Animal.fox && mac.pattern == Pattern.tuxedo && mac.accessory == Accessory.bow && mac.nose);
@@ -295,6 +299,13 @@ static class SelfTest
         Wait(1.5); s.Snap(Path.Combine(dir, "studio-style.png")); Shot(Path.Combine(dir, "studio-screen.png")); int steps = 0;
         foreach (var now in s.ClickEverything()) { step = now; Wait(0.06); steps++; if (now == "cursor tab") { Wait(0.4); s.Snap(Path.Combine(dir, "studio-cursor.png")); } if (now == "style Emoji") { Wait(0.4); s.Snap(Path.Combine(dir, "studio-emoji.png")); } if (bad != null) { Check(now, false, bad); break; } }
         Check("every button works", bad == null, steps + " presses");
+        if (bad != null)
+        {
+            // Report the original renderer or UI exception rather than continuing
+            // an already failed studio until the watchdog obscures that exception.
+            File.WriteAllText(Path.Combine(dir, "studio.txt"), log.ToString());
+            s.Close(); return false;
+        }
         foreach (var l in Lang.All)
         {
             step = "language " + l.id; model.Speak(l.id); var on = new[] { "bear", "fox", "marmalade", "santa", "midnight", "smoke" };
