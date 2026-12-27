@@ -126,7 +126,7 @@ enum SelfTest {
             for act in Act.allCases {
                 a.play(act); a.seek(0.4)
                 let f = buildRig(a.pose, style: hedgehog, heading: -1.7, eyes: a.eyes, spinner: -1, time: 0.4)
-                check("hedgehog \(act.rawValue): quill geometry", f.prims.filter { $0.info.x == Part.quill.rawValue }.count == 30 && f.prims.count < 100 && f.prims.allSatisfy { $0.a.x.isFinite && $0.b.y.isFinite })
+                check("hedgehog \(act.rawValue): quill geometry", f.prims.filter { $0.info.x == Part.quill.rawValue }.count == 35 && f.prims.count < 100 && f.prims.allSatisfy { $0.a.x.isFinite && $0.b.y.isFinite })
             }
             check("hedgehog voice uses existing squeak", Sounds.name(.meow, .hedgehog) == "voice-bunny")
         } else { check("hedgehog preset is present", false) }

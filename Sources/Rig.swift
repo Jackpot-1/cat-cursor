@@ -76,16 +76,27 @@ func buildRig(_ pose: Pose, style s: Style, heading: Float, eyes: EyeMode, spinn
     // Hedgehog coat and tapered quills, anchored to the animated torso.
     if s.animal == .hedgehog {
         let side = V3(0, 1, 0)
-        add(pose.hip + dorsal * 5, hr * 0.94, pose.chest + dorsal * 4, cr * 0.92, .quillCoat, k: 3)
+        // Lift the front of the coat behind the head, beyond the ear tips.
+        let rear = pose.hip - axis * 3 + dorsal * 4
+        let front = pose.head - axis * 18 + dorsal * 6
+        let rearR = hr * 1.1, frontR = cr * 1.02
+        add(rear, rearR, front, frontR, .quillCoat, k: 3)
         for row in 0..<6 {
-            let t = Float(row) / 5, center = simd_mix(pose.hip, pose.chest, V3(repeating: t)), r = mix(hr, cr, t)
+            let t = Float(row) / 5, center = simd_mix(rear, front, V3(repeating: t)), r = mix(rearR, frontR, t)
             for col in -2...2 {
                 let angle = Float(col) * 0.62 + (row.isMultiple(of: 2) ? 0.10 : -0.10)
                 let radial = dorsal * cos(angle) + side * sin(angle)
-                let root = center + radial * (r * 0.84) - axis * (row == 0 ? 4 : 0)
-                let tip = root + radial * (8 + Float((row + col + 2) % 3) * 1.2) - axis * 7
+                let root = center + radial * (r * 0.91) - axis * (row == 0 ? 5 : 0)
+                let tip = root + radial * (8 + Float((row + col + 2) % 3) * 1.2) - axis * 5
                 add(root, 4.2, tip, 0.7, .quill, k: 0.6, up: radial)
             }
+        }
+        // A small rear fan gives the back edge the same spiky silhouette.
+        for i in -2...2 {
+            let angle = Float(i) * 0.48
+            let radial = -axis * cos(angle) + dorsal * sin(angle)
+            let root = rear + radial * (rearR * 0.91)
+            add(root, 4.2, root + radial * 8, 0.7, .quill, k: 0.6, up: radial)
         }
     }
 

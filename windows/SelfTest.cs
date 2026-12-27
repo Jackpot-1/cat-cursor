@@ -73,7 +73,7 @@ static class SelfTest
         {
             var anim = new Animator(); anim.play(act); anim.seek(0.4f);
             var rig = Rig.Build(anim.pose, hedgehog, -1.7f, anim.eyes, -1, 0.4f);
-            Check("hedgehog " + act + ": quill geometry", rig.prims.Count(p => p.info.x == (int)Part.quill) == 30 && rig.prims.Count < 100 && rig.prims.All(p => !float.IsNaN(p.a.x) && !float.IsInfinity(p.a.x) && !float.IsNaN(p.b.y) && !float.IsInfinity(p.b.y)));
+            Check("hedgehog " + act + ": quill geometry", rig.prims.Count(p => p.info.x == (int)Part.quill) == 35 && rig.prims.Count < 100 && rig.prims.All(p => !float.IsNaN(p.a.x) && !float.IsInfinity(p.a.x) && !float.IsNaN(p.b.y) && !float.IsInfinity(p.b.y)));
         }
         var js = new System.Web.Script.Serialization.JavaScriptSerializer(); int lost = 0;
         for (int i = 0; i < 200; i++) { var r = Style.Surprise(); if (Style.FromJson(js.Deserialize<Dictionary<string, object>>(js.Serialize(r.ToJson()))).Key != r.Key) lost++; } Check("styles survive saving", lost == 0, lost);

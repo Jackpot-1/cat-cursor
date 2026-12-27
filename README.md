@@ -45,7 +45,7 @@ Leave the mouse alone for a few seconds and your cat starts to play. Pick its to
 
 ![The built-in characters](docs/characters.png)
 
-The hedgehog has a procedural coat of 30 quills, a pointed snout, and the same animated reactions as the other animals. Its quill colour is customizable with the second colour setting.
+The hedgehog has a procedural coat of 35 quills that rises above the ears, a pointed snout, and the same animated reactions as the other animals. Its quill colour is customizable with the second colour setting.
 
 ## 6 superheroes (Mac only for now)
 

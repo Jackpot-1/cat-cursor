@@ -90,18 +90,30 @@ sealed class Rig
         if (s.animal == Animal.hedgehog)
         {
             var side = new V3(0, 1, 0);
-            Add(pose.hip + dorsal * 5, hr * 0.94f, pose.chest + dorsal * 4, cr * 0.92f, Part.quillCoat, 3);
+            // Lift the front of the coat behind the head, beyond the ear tips.
+            var rear = pose.hip - axis * 3 + dorsal * 4;
+            var front = pose.head - axis * 18 + dorsal * 6;
+            float rearR = hr * 1.1f, frontR = cr * 1.02f;
+            Add(rear, rearR, front, frontR, Part.quillCoat, 3);
             for (int row = 0; row < 6; row++)
             {
-                float t = row / 5f, r = hr + (cr - hr) * t; var center = V3.Mix(pose.hip, pose.chest, t);
+                float t = row / 5f, r = rearR + (frontR - rearR) * t; var center = V3.Mix(rear, front, t);
                 for (int col = -2; col <= 2; col++)
                 {
                     float angle = col * 0.62f + (row % 2 == 0 ? 0.10f : -0.10f);
                     var radial = dorsal * cos(angle) + side * sin(angle);
-                    var root = center + radial * (r * 0.84f) - axis * (row == 0 ? 4 : 0);
-                    var tip = root + radial * (8 + (row + col + 2) % 3 * 1.2f) - axis * 7;
+                    var root = center + radial * (r * 0.91f) - axis * (row == 0 ? 5 : 0);
+                    var tip = root + radial * (8 + (row + col + 2) % 3 * 1.2f) - axis * 5;
                     Add(root, 4.2f, tip, 0.7f, Part.quill, 0.6f, radial);
                 }
+            }
+            // A small rear fan gives the back edge the same spiky silhouette.
+            for (int i = -2; i <= 2; i++)
+            {
+                float angle = i * 0.48f;
+                var radial = axis * -cos(angle) + dorsal * sin(angle);
+                var root = rear + radial * (rearR * 0.91f);
+                Add(root, 4.2f, root + radial * 8, 0.7f, Part.quill, 0.6f, radial);
             }
         }
 
