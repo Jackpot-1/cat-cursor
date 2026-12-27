@@ -1,61 +1,86 @@
-# Cat Cursor for Linux (X11)
+# Cat Cursor on Linux
 
-The first native Linux edition uses GTK 3, X11 and XInput2. It does not
-require Wine, Windows, Direct3D or a runtime shader compiler. The same
-procedural characters from the Windows renderer are exported to transparent
-RGBA animation sheets during the build. The pet remains independent of the
-system cursor and trails behind it across applications.
+Native Linux companion with the original character artwork and a spring follower
+that trails behind the normal mouse pointer. Choose your character, size,
+opacity, toy and idle/napping behaviour in the settings window.
 
-## Requirements
+## Supported desktops
 
-Use an **X11/Xorg desktop session with a compositor**. Check the session:
+- **KDE Plasma 6 (Wayland)**: native GTK layer-shell overlay and a temporary KWin
+  script that supplies logical cursor coordinates over the local session bus.
+  The pet follows outside the settings window, across native Wayland apps and
+  outputs, without taking pointer or keyboard focus. No XWayland, root, device
+  access, screen recording or remote-desktop permissions are required.
+- **X11/Xorg** with compositing enabled: existing GTK/XInput2 backend with
+  global click, drag and scroll reactions.
+- **Other Wayland compositors (including niri)**: not supported yet. This
+  implementation uses KWin's compositor-specific positioning API.
+
+Check your session with `echo "$XDG_SESSION_TYPE"`. The launcher automatically
+chooses the appropriate backend.
+
+KDE Wayland provides global pointer **movement**, not global button/scroll
+events via its scripting API. Walking/running, direction flips, toys, sitting
+and naps use the same animation atlas as X11. Click attacks, their sound
+effects, drag and scrolling rolls remain unavailable in the KDE backend.
+This is not a custom mouse pointer replacement.
+
+## Install
+
+Download the `linux-desktop` artifact from the GitHub Actions **Linux app**
+workflow. Extract the Actions zip. It contains a portable tarball and Debian
+package.
+
+### Debian / Ubuntu / Mint / KDE neon
+
+Install the Debian package:
+
 ```sh
-echo "$XDG_SESSION_TYPE"
+sudo apt install ./cat-cursor-linux.deb
 ```
-If it prints `wayland`, log out and select an Xorg session at the login screen
-where your desktop offers one. Native Wayland global cursor tracking is not
-implemented. XWayland alone cannot reliably track the pointer across native
-Wayland applications. If compositing is disabled, the app hides the pet rather
-than displaying a black rectangle.
 
-### Debian / Ubuntu / Mint
-Install the .deb directly, or for the portable archive install:
+For a portable archive install the dependencies instead:
+
 ```sh
 sudo apt install python3 python3-gi python3-gi-cairo python3-cairo gir1.2-gtk-3.0 libx11-6 libxi6 pulseaudio-utils
+# Needed for KDE Plasma Wayland, including if recommends were skipped:
+sudo apt install gir1.2-gtklayershell-0.1
 ```
 
 ### Fedora
+
 ```sh
-sudo dnf install python3 python3-gobject python3-cairo gtk3 libX11 libXi pulseaudio-utils
+sudo dnf install python3 python3-gobject python3-cairo gtk3 libX11 libXi pulseaudio-utils gtk-layer-shell
 ```
 
 ### Arch
+
 ```sh
-sudo pacman -S python python-gobject python-cairo gtk3 libx11 libxi libpulse
+sudo pacman -S python python-gobject python-cairo gtk3 libx11 libxi libpulse gtk-layer-shell
 ```
 
-## Run
+Extract `cat-cursor-linux.tar.gz` and launch:
 
-Download the `linux-x11` artifact from the GitHub Actions **Linux app** workflow.
-Extract the portable archive and run `./cat-cursor`, or install the Debian
-package with `sudo apt install ./cat-cursor-linux-x11.deb` and open Cat Cursor
-from the applications menu. Minimize the settings window to leave the companion
-running, or close it to quit.
+```sh
+tar -xzf cat-cursor-linux.tar.gz
+cd cat-cursor-linux
+./cat-cursor
+```
 
-The app includes the built-in styles, looping toy animations, sit/sleep,
-walk/run, click reactions, scrolling rolls, attack sounds, and size, opacity,
-toy and nap settings. The real pointer is not replaced. When XInput2 is not
-available, movement and held-button detection work but global wheel reactions
-are disabled (the settings window indicates this).
+For the installed Debian package, launch **Cat Cursor** from your applications
+menu. Minimize the settings window to leave the companion running, or close it
+to quit. The KWin script is loaded only while the app runs and unloaded on
+normal exit. If the pet fails to start, run the launcher in a terminal to see
+the diagnostic; no KWin restart or manual script installation is needed.
 
-This first release does not include the live 3D model editor, independent
-throwable yarn, every Windows-specific reaction or native Wayland support.
-Artwork is sampled once at build time and mirrored horizontally for the right
-direction. At larger sizes there may be some softness from image scaling.
-Sounds are optional and use paplay or aplay when available.
+## Building from source
 
-To build the artwork on Windows from source, build the Windows project,
-then run `Cat Cursor.exe --linux-atlas <output-directory>`. Put the generated
-manifest and PNG sheets in `linux/assets/` and copy the repository's
-`Sounds/` folder to `linux/Sounds/`. Then launch the app with the instructions
-above. The Linux Actions workflow handles those steps automatically.
+Build the Windows project then run `Cat Cursor.exe --linux-atlas <output-directory>`.
+Put the generated manifest and PNG sheets in `linux/assets/` and copy `Sounds/`
+into `linux/Sounds/`. The Linux Actions workflow exports the original models
+and packages the Linux app automatically.
+
+Artwork is sampled once per animation during the build, so runtime does not
+depend on a 3D graphics driver for the pet. The full live 3D editor and
+independent throwable yarn are not included. KDE support has automated
+cursor-bridge and geometry tests, but requires real Plasma Wayland testing.
