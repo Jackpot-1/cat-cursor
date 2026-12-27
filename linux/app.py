@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cat Cursor native X11 companion. GTK owns only the transparent sprite window."""
+"""Cat Cursor native X11 and KDE Wayland companion."""
 import argparse
 import json
 import math
@@ -44,29 +44,35 @@ def save_settings(settings):
         print("Could not save settings:",e,file=sys.stderr)
 
 def main():
-    parser=argparse.ArgumentParser(description="Cat Cursor for Linux X11")
+    parser=argparse.ArgumentParser(description="Cat Cursor for Linux")
     parser.add_argument("--assets",type=pathlib.Path,default=BASE/"assets")
     parser.add_argument("--smoke-test",action="store_true",help=argparse.SUPPRESS)
     parser.add_argument("--background",action="store_true",help="Start minimized")
     args=parser.parse_args()
-    if os.environ.get("XDG_SESSION_TYPE","").lower()=="wayland" and not args.smoke_test:
-        print("Cat Cursor needs an X11/Xorg desktop session for global cursor tracking. Log out and choose an X11 session.",file=sys.stderr)
-        return 2
-    os.environ["GDK_BACKEND"]="x11"
+    session=os.environ.get("XDG_SESSION_TYPE","").lower()
+    wayland=not args.smoke_test and (session=="wayland" or
+             (not session and bool(os.environ.get("WAYLAND_DISPLAY"))))
+    os.environ["GDK_BACKEND"]="wayland" if wayland else "x11"
     try:
         import gi
         gi.require_version("Gtk","3.0")
-        from gi.repository import Gtk,Gdk,GdkPixbuf,GLib
+        from gi.repository import Gtk,Gdk,GdkPixbuf,GLib,Gio
         import cairo
         from follower import Follower
-        from xinput import Pointer
-    except ImportError as e:
-        print("Install GTK 3 and Python GObject/Cairo packages (see README):",e,file=sys.stderr)
+        if wayland:
+            gi.require_version("GtkLayerShell","0.1")
+            from gi.repository import GtkLayerShell
+            from kwin_pointer import KWinPointer
+            from wayland_overlay import WaylandOverlay
+        else:
+            from xinput import Pointer
+    except (ImportError, ValueError) as e:
+        print("Install GTK 3, Python GObject/Cairo and (for KDE Wayland) GTK Layer Shell packages (see README):",e,file=sys.stderr)
         return 2
 
     initialized=Gtk.init_check()
     if not (initialized[0] if isinstance(initialized,tuple) else initialized):
-        print("Cannot open X11 display.",file=sys.stderr)
+        print("Cannot open desktop display.",file=sys.stderr)
         return 2
     try:
         manifest=json.loads((args.assets/"manifest.json").read_text())
@@ -74,8 +80,16 @@ def main():
             raise ValueError("unsupported animation manifest")
         styles={s["id"]:s for s in manifest["styles"]}
         fw,fh,cols=manifest["frame_width"],manifest["frame_height"],manifest["columns"]
-        pointer=Pointer()
-    except (ValueError,KeyError,OSError,RuntimeError) as e:
+        if wayland:
+            if not GtkLayerShell.is_supported():
+                raise RuntimeError("This Wayland compositor has no layer-shell support.")
+            try:
+                pointer=KWinPointer(Gio,GLib)
+            except GLib.Error as e:
+                raise RuntimeError("KDE Plasma 6 KWin cursor bridge unavailable: "+str(e)) from e
+        else:
+            pointer=Pointer()
+    except (ValueError,KeyError,OSError,RuntimeError,GLib.Error) as e:
         print("Cannot start Cat Cursor:",e,file=sys.stderr)
         return 2
 
@@ -85,13 +99,16 @@ def main():
     screen=Gdk.Screen.get_default()
     rgba=screen.get_rgba_visual()
     if rgba is None:
-        print("No RGBA visual. Enable an X11 desktop compositor before running Cat Cursor.",file=sys.stderr)
+        print("No RGBA visual. Cat Cursor needs a composited desktop.",file=sys.stderr)
         pointer.close()
         return 2
 
     class Companion(Gtk.Window):
-        def __init__(self):
+        def __init__(self,monitor=None):
             super().__init__(type=Gtk.WindowType.TOPLEVEL)
+            self.monitor=monitor
+            self.sprite_rect=None
+            self.sprite_opacity=1.0
             self.set_title("Cat Cursor companion")
             self.set_decorated(False)
             self.set_app_paintable(True)
@@ -100,8 +117,19 @@ def main():
             self.set_focus_on_map(False)
             self.set_skip_taskbar_hint(True)
             self.set_skip_pager_hint(True)
-            self.set_keep_above(True)
-            self.set_type_hint(Gdk.WindowTypeHint.NOTIFICATION)
+            if monitor is not None:
+                GtkLayerShell.init_for_window(self)
+                GtkLayerShell.set_namespace(self,"cat-cursor")
+                GtkLayerShell.set_monitor(self,monitor)
+                GtkLayerShell.set_layer(self,GtkLayerShell.Layer.OVERLAY)
+                GtkLayerShell.set_keyboard_mode(self,GtkLayerShell.KeyboardMode.NONE)
+                GtkLayerShell.set_exclusive_zone(self,-1)
+                for edge in (GtkLayerShell.Edge.TOP,GtkLayerShell.Edge.BOTTOM,
+                             GtkLayerShell.Edge.LEFT,GtkLayerShell.Edge.RIGHT):
+                    GtkLayerShell.set_anchor(self,edge,True)
+            else:
+                self.set_keep_above(True)
+                self.set_type_hint(Gdk.WindowTypeHint.NOTIFICATION)
             self.connect("realize",self.no_input)
             self.connect("draw",self.draw_frame)
             self.frame=None
@@ -111,21 +139,42 @@ def main():
             gwin=self.get_window()
             gwin.input_shape_combine_region(cairo.Region(),0,0)
             gwin.set_pass_through(True)
+        def update_sprite(self,rect,frame,side,opacity):
+            old=self.sprite_rect
+            if (self.get_visible() and old==rect and self.frame is frame and
+                    self.side==side and self.sprite_opacity==opacity):
+                return
+            self.sprite_rect,self.frame,self.side,self.sprite_opacity=rect,frame,side,opacity
+            if not self.get_visible():
+                self.show_all()
+                self.queue_draw()
+            else:
+                # Repaint both old and new rectangles, including their transparent pixels.
+                if old is not None:
+                    self.queue_draw_area(*old)
+                self.queue_draw_area(*rect)
         def draw_frame(self,widget,cr):
             cr.set_operator(cairo.OPERATOR_SOURCE)
             cr.set_source_rgba(0,0,0,0)
             cr.paint()
-            if self.frame is None or not screen.is_composited():
+            if self.frame is None or (not wayland and not screen.is_composited()):
                 return True
             cr.set_operator(cairo.OPERATOR_OVER)
-            width,height=self.get_size()
             cr.save()
+            if self.monitor is not None:
+                if self.sprite_rect is None:
+                    cr.restore()
+                    return True
+                x,y,width,height=self.sprite_rect
+                cr.translate(x,y)
+            else:
+                width,height=self.get_size()
             cr.scale(width/fw,height/fh)
             if self.side>0:
                 cr.translate(fw,0)
                 cr.scale(-1,1)
             Gdk.cairo_set_source_pixbuf(cr,self.frame,0,0)
-            cr.paint_with_alpha(settings["opacity"]/100)
+            cr.paint_with_alpha(self.sprite_opacity if self.monitor is not None else settings["opacity"]/100)
             cr.restore()
             return True
 
@@ -179,12 +228,19 @@ def main():
                 except OSError:
                     pass
 
-    pet=Companion()
+    pet=WaylandOverlay(Gdk.Display.get_default(),Companion) if wayland else Companion()
     x,y,_=pointer.position()
     follower=Follower(x,y)
+    waiting_for_pointer=wayland
     atlas=Atlas()
     sound=Sound()
-    atlas.load(settings["style"])
+    try:
+        atlas.load(settings["style"])
+    except Exception as e:
+        print("Cannot load character art:",e,file=sys.stderr)
+        pet.destroy()
+        pointer.close()
+        return 2
     # Validate every atlas in the smoke test, including the real model art.
     if args.smoke_test:
         try:
@@ -257,24 +313,34 @@ def main():
     column.pack_start(minimize,False,False,0)
 
     previous=time.monotonic()
+    started=previous
     last_action=None
     last_size=None
     errors=[]
     def tick():
-        nonlocal previous,last_action,last_size
+        nonlocal previous,last_action,last_size,follower,waiting_for_pointer
         try:
             now=time.monotonic()
             dt=now-previous
             previous=now
             x,y,buttons,clicks,wheel=pointer.read()
-            if not settings["enabled"] or not screen.is_composited():
-                if pet.get_visible():
-                    pet.hide()
+            if wayland and not pointer.ready:
+                if now-started > 5:
+                    raise RuntimeError("KWin cursor script did not respond. Plasma 6 Wayland is required.")
+                status.set_text("Waiting for KWin cursor position…")
+                return True
+            if waiting_for_pointer:
+                follower=Follower(x,y)
+                waiting_for_pointer=False
+            if not settings["enabled"] or (not wayland and not screen.is_composited()):
+                pet.hide()
+                last_action=None
                 status.set_text("Companion disabled." if not settings["enabled"] else "Enable your X11 compositor to show the transparent pet.")
                 return True
             atlas.load(settings["style"])
-            gscale=max(1,pet.get_scale_factor())
-            x,y=x/gscale,y/gscale
+            if not wayland:
+                gscale=max(1,pet.get_scale_factor())
+                x,y=x/gscale,y/gscale
             size=settings["size"]/100
             clips=styles[atlas.style]["animations"]
             act=follower.step(dt,x,y,buttons,clicks,wheel,settings["toy"],settings["naps"],size,
@@ -282,19 +348,26 @@ def main():
             for cue in follower.drain_sounds():
                 sound.play(cue,styles[atlas.style]["animal"])
             w,h=max(1,round(fw*2*size)),max(1,round(fh*2*size))
-            if last_size!=(w,h):
-                pet.resize(w,h)
-                last_size=(w,h)
-            pet.move(round(follower.x-manifest["origin_x"]*2*size),
-                     round(follower.y-manifest["origin_y"]*2*size))
-            pet.side=follower.side
-            pet.frame=atlas.get(act,follower.elapsed)
-            if not pet.get_visible():
-                pet.show_all()
-            pet.queue_draw()
+            left=round(follower.x-manifest["origin_x"]*2*size)
+            top=round(follower.y-manifest["origin_y"]*2*size)
+            frame=atlas.get(act,follower.elapsed)
+            if wayland:
+                pet.show_frame((left,top,w,h),frame,follower.side,settings["opacity"]/100)
+            else:
+                if last_size!=(w,h):
+                    pet.resize(w,h)
+                    last_size=(w,h)
+                pet.move(left,top)
+                pet.side=follower.side
+                pet.frame=frame
+                if not pet.get_visible():
+                    pet.show_all()
+                pet.queue_draw()
             if last_action!=act:
                 last_action=act
-                status.set_text("X11 · Global scrolling available" if pointer.opcode is not None else "X11 · XInput2 unavailable; scroll reactions disabled")
+                status.set_text("KDE Wayland · Global movement; click/scroll reactions unavailable" if wayland else
+                                "X11 · Global scrolling available" if pointer.opcode is not None else
+                                "X11 · XInput2 unavailable; scroll reactions disabled")
             return True
         except Exception as e:
             errors.append(str(e))
