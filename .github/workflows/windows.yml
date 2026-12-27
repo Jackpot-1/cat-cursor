@@ -48,6 +48,7 @@ jobs:
             $null = $p.Handle
             if (!$p.WaitForExit($limit * 1000)) { $p.Kill(); throw "$flag hung after $limit seconds" }
             Get-ChildItem $s -Recurse -Filter *.txt | Get-Content
+            if (Test-Path "$env:CATCURSOR_DIR\errors.txt") { Get-Content "$env:CATCURSOR_DIR\errors.txt" }
             if ($p.ExitCode) {
               if (Test-Path "$env:TEMP/catcursor-error.txt") { Get-Content "$env:TEMP/catcursor-error.txt" }
               throw "$flag returned $($p.ExitCode)"
@@ -56,6 +57,7 @@ jobs:
           }
           Test-One '--logictest' "$s\logic.txt" 60
           Test-One '--screentest' $s 60
+          Test-One '--freezetest' "$s\freeze.txt" 50
           Test-One '--sheet' "$s\sheet.png" 60
       - name: Start it for real, then kill it
         run: |
