@@ -75,6 +75,16 @@ static class SelfTest
             var rig = Rig.Build(anim.pose, hedgehog, -1.7f, anim.eyes, -1, 0.4f);
             Check("hedgehog " + act + ": quill geometry", rig.prims.Count(p => p.info.x == (int)Part.quill) == 35 && rig.prims.Count < 100 && rig.prims.All(p => !float.IsNaN(p.a.x) && !float.IsInfinity(p.a.x) && !float.IsNaN(p.b.y) && !float.IsInfinity(p.b.y)));
         }
+        var clam = Style.Builtins.First(x => x.id == "clam");
+        var clamAnim = new Animator { animal = Animal.clam };
+        foreach (float angle in new[] { -2.35f, -1.57f, 0, 1.57f })
+        foreach (float age in new[] { -1f, 0.16f, 0.42f }) {
+            var r = Rig.Build(clamAnim.pose, clam, angle, EyeMode.open, -1, 0.4f, attackAge: age);
+            Check("clam shell geometry", r.prims.Count(p => p.info.x == (int)Part.shell) == 44 && r.prims.Count < 100 && r.prims.All(p => !float.IsNaN(p.a.x) && !float.IsInfinity(p.a.x) && !float.IsNaN(p.b.z) && !float.IsInfinity(p.b.z)));
+            Check("clam hides pearl only when shut", r.prims.Count(p => p.info.x == (int)Part.pearl) == (age == 0.16f ? 0 : 1));
+        }
+        clamAnim.play(Act.roll); clamAnim.seek(0.4f);
+        Check("clam closes during roll", !Rig.Build(clamAnim.pose, clam, -1.7f, clamAnim.eyes, -1, 0.4f).prims.Any(p => p.info.x == (int)Part.pearl));
         foreach (var character in Style.Builtins.Where(x => x.animal == Animal.godzilla || x.animal == Animal.vader))
         foreach (Act act in Enum.GetValues(typeof(Act)))
         {

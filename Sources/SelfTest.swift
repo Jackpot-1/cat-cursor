@@ -138,6 +138,20 @@ enum SelfTest {
                 check("\(s.id) \(act.rawValue): figure and attack anchor", f.prims.count > 10 && f.prims.count < 100 && f.prims.allSatisfy { $0.a.x.isFinite && $0.b.y.isFinite } && f.attackBase.x.isFinite && f.attackBase.y.isFinite)
             }
         }
+        if let clam = Style.builtins.first(where: { $0.id == "clam" }) {
+            let a = Animator(); a.animal = .clam
+            for angle in [Float(-2.35), -1.57, 0, 1.57] {
+                for age in [Float(-1), 0.16, 0.42] {
+                    let r = buildRig(a.pose, style: clam, heading: angle, eyes: .open, spinner: -1, time: 0.4, attackAge: age)
+                    check("clam shell geometry", r.prims.filter { $0.info.x == Part.shell.rawValue }.count == 44 && r.prims.count < 100 && r.prims.allSatisfy { $0.a.x.isFinite && $0.b.z.isFinite })
+                    check("clam hides pearl only when shut", r.prims.filter { $0.info.x == Part.pearl.rawValue }.count == (age == 0.16 ? 0 : 1))
+                }
+            }
+            a.play(.roll); a.seek(0.4)
+            let rolled = buildRig(a.pose, style: clam, heading: -1.7, eyes: a.eyes, spinner: -1, time: 0.4)
+            check("clam closes during roll", !rolled.prims.contains { $0.info.x == Part.pearl.rawValue })
+            check("clam uses existing voice", Sounds.name(.meow, .clam) == "voice-picture")
+        } else { check("clam preset is present", false) }
         // Weapon timing, held-button behavior and complete phase geometry.
         for s in Style.builtins.filter({ $0.animal == .godzilla || $0.animal == .vader }) {
             let a = Animator(); a.animal = s.animal; a.play(.leftPaw); a.held = true
