@@ -295,7 +295,7 @@ sealed class Overlay
                 ears.left = ears.right = ears.other = ears.events = 0; ears.scroll = 0;
 
                 Mark("animation step"); double k = model.set.size / 100; follower.size = k; follower.allowSleep = model.set.naps; follower.toy = Toys.Read(model.set.toy); follower.anim.animal = model.Current.animal;
-                var was = follower.pos; follower.step(dt, m); observeForTest?.Invoke(follower);
+                follower.step(dt, m); observeForTest?.Invoke(follower);
                 if (script == null && follower.cue is Act cue) model.Sound(cue);
                 if (mouseChanged || follower.idle < 0.05 || follower.anim.act == Act.roll || deaf || !model.set.hideTyping) typingLeft = 0;
                 typing = model.set.hideTyping && typingLeft > 0 && follower.anim.act != Act.roll;
@@ -360,12 +360,10 @@ sealed class Overlay
                     frames.Submit(follower.anim, model.Current, w, h, (float)z, (float)((left - x0) / z), (float)((y0 - bottom) / z));
                 Mark("yarn update"); yarn.Step(dt, at, m.left, S); HasYarn = yarn.Present;
 
-                // Napping costs next to nothing: drop the frame rate when little is happening.
-                bool quiet = follower.idle > 1.5 && M.hypot(follower.pos.x - was.x, follower.pos.y - was.y) < 0.05 && !yarn.Moving && follower.anim.act != Act.play;
+                // Keep one cadence for every visible animation, even sitting
+                // and sleeping. Only throttle if the overlay is actually hidden.
                 if (script != null) Thread.Sleep(8);
-                else if (follower.anim.act == Act.sleep && follower.idle > 45 || fade < 0.01) Thread.Sleep(55);
-                else if (quiet) Thread.Sleep(26);
-                else Thread.Sleep(15); // never wait for the desktop compositor on the message thread
+                else Thread.Sleep(fade < 0.01 ? 55 : 15);
             }
             }
             finally { frames.Dispose(); yarn.Remove(); }
