@@ -323,7 +323,7 @@ def main():
             now=time.monotonic()
             dt=now-previous
             previous=now
-            x,y,buttons,clicks,wheel=pointer.read()
+            x,y,buttons,clicks,wheel=(pointer.read(settings["enabled"]) if wayland else pointer.read())
             if wayland and not pointer.ready:
                 if now-started > 5:
                     raise RuntimeError("KWin cursor script did not respond. Plasma 6 Wayland is required.")
@@ -363,11 +363,12 @@ def main():
                 if not pet.get_visible():
                     pet.show_all()
                 pet.queue_draw()
-            if last_action!=act:
-                last_action=act
-                status.set_text("KDE Wayland · Global movement; click/scroll reactions unavailable" if wayland else
-                                "X11 · Global scrolling available" if pointer.opcode is not None else
-                                "X11 · XInput2 unavailable; scroll reactions disabled")
+            message=(pointer.status if wayland else
+                     "X11 · Global scrolling available" if pointer.opcode is not None else
+                     "X11 · XInput2 unavailable; scroll reactions disabled")
+            if status.get_text()!=message:
+                status.set_text(message)
+            last_action=act
             return True
         except Exception as e:
             errors.append(str(e))

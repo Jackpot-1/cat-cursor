@@ -9,8 +9,10 @@ opacity, toy and idle/napping behaviour in the settings window.
 - **KDE Plasma 6 (Wayland)**: native GTK layer-shell overlay and a temporary KWin
   script that supplies logical cursor coordinates over the local session bus.
   The pet follows outside the settings window, across native Wayland apps and
-  outputs, without taking pointer or keyboard focus. No XWayland, root, device
-  access, screen recording or remote-desktop permissions are required.
+  outputs, without taking pointer or keyboard focus. No XWayland, root at
+  runtime, raw input-device access, screen recording or remote-desktop
+  permissions are required. An optional native KWin extension restores global
+  click/drag/scroll reactions on Plasma 6.3+.
 - **X11/Xorg** with compositing enabled: existing GTK/XInput2 backend with
   global click, drag and scroll reactions.
 - **Other Wayland compositors (including niri)**: not supported yet. This
@@ -19,10 +21,10 @@ opacity, toy and idle/napping behaviour in the settings window.
 Check your session with `echo "$XDG_SESSION_TYPE"`. The launcher automatically
 chooses the appropriate backend.
 
-KDE Wayland provides global pointer **movement**, not global button/scroll
-events via its scripting API. Walking/running, direction flips, toys, sitting
-and naps use the same animation atlas as X11. Click attacks, their sound
-effects, drag and scrolling rolls remain unavailable in the KDE backend.
+KDE Wayland's scripting API provides global pointer movement. The optional
+**Cat Cursor input extension** supplements it with global mouse presses and
+scrolling, so the same roll, click attacks, drag and sound triggers work as
+on X11. Without that extension the pet still follows, plays and naps.
 This is not a custom mouse pointer replacement.
 
 ## Install
@@ -73,6 +75,59 @@ to quit. The KWin script is loaded only while the app runs and unloaded on
 normal exit. If the pet fails to start, run the launcher in a terminal to see
 the diagnostic; no KWin restart or manual script installation is needed.
 
+## Enable global KDE Wayland click and scroll reactions
+
+The optional extension is a small compiled KWin plugin, not an input-grabbing
+window. It observes button and wheel events without filtering, replaying or
+injecting them. It does not collect keyboard input or store an input history.
+It exposes only a compact mouse-button/scroll state to one active reader on
+the local session bus, stops collecting on screen lock or lease expiry, and
+is unloaded when the Cat Cursor instance that loaded it exits normally.
+
+**KWin 6.3 or later is required for this extension.** Binary KWin plugins are
+version-specific, so compile against the exact development SDK installed on
+your machine. After every KWin package update, rerun this installation if
+necessary (and log out/in if the currently running compositor is an older
+version). Do not copy a plugin binary from another distro or KWin release.
+
+Install development prerequisites for your distribution:
+
+**Arch:**
+```sh
+sudo pacman -S --needed base-devel cmake extra-cmake-modules kwin qt6-base qt6-declarative kcoreaddons
+```
+**Fedora:**
+```sh
+sudo dnf install cmake gcc-c++ extra-cmake-modules kwin-devel qt6-qtbase-devel qt6-qtdeclarative-devel kf6-kcoreaddons-devel
+```
+**Debian 13 / Ubuntu 26.04 or newer with Plasma 6.3+:**
+```sh
+sudo apt install g++ cmake extra-cmake-modules kwin-dev qt6-base-dev qt6-declarative-dev libkf6coreaddons-dev
+```
+
+From the extracted portable package:
+```sh
+./kwin-input/install.sh
+```
+
+Or, if the Debian package is installed:
+```sh
+sh /usr/share/cat-cursor/kwin-input/install.sh
+```
+
+The installer builds as your normal user and requests sudo only to install the
+compiled plugin in the system Qt plugin directory. Close and reopen Cat Cursor;
+the settings window should report **Global clicks and scrolling available**.
+No desktop restart is needed if the installed KWin ABI matches the running one.
+If the optional extension is missing or incompatible the app automatically
+falls back to movement-only operation.
+
+To check compatibility, run `kwin_wayland --version`. You can unload the plugin
+manually (after closing the app) with
+`gdbus call --session --dest org.kde.KWin --object-path /Plugins --method org.kde.KWin.Plugins.UnloadPlugin catcursorinput`.
+To remove it permanently, delete only the installed `catcursorinput.so` plugin
+at the path printed by the installer. No system setting is permanently enabled.
+
 ## Building from source
 
 Build the Windows project then run `Cat Cursor.exe --linux-atlas <output-directory>`.
@@ -83,4 +138,6 @@ and packages the Linux app automatically.
 Artwork is sampled once per animation during the build, so runtime does not
 depend on a 3D graphics driver for the pet. The full live 3D editor and
 independent throwable yarn are not included. KDE support has automated
-cursor-bridge and geometry tests, but requires real Plasma Wayland testing.
+cursor-bridge, input protocol, follower and geometry tests. The native plugin
+is compiled against real KWin SDKs by CI; a real Plasma Wayland desktop test
+is still required.
