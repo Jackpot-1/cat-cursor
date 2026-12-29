@@ -4,56 +4,92 @@ import unittest
 import evdev_pointer as P
 
 RECTS = [(0, 0, 2560, 1440), (2560, 0, 2560, 1440), (5120, 0, 1920, 1080)]
-ev = lambda kind, code, value: P.EVENT.pack(0, 0, kind, code, value)
+
+
+class FakeSource:
+    events = []
+
+    def add(self, path):
+        return path
+
+    def drain(self):
+        events, self.events = self.events, []
+        return events
+
+    def close(self):
+        pass
 
 
 class ReckonerTest(unittest.TestCase):
     def test_unknown_until_synced(self):
-        r = P.Reckoner(1.0)
+        r = P.Reckoner()
         r.move(5, 5, RECTS)
         self.assertIsNone(r.coords)
 
-    def test_moves_and_scales(self):
-        r = P.Reckoner(0.5)
+    def test_moves_by_fractions(self):
+        r = P.Reckoner()
         r.sync(100, 100)
-        r.move(10, -20, RECTS)
-        self.assertEqual(r.coords, (105, 90))
+        r.move(10.5, -20.25, RECTS)
+        self.assertEqual(r.coords, (110.5, 79.75))
 
     def test_crosses_to_next_output(self):
-        r = P.Reckoner(1.0)
+        r = P.Reckoner()
         r.sync(2550, 700)
         r.move(30, 0, RECTS)
         self.assertEqual(r.coords, (2580, 700))
 
     def test_clamps_at_layout_edge(self):
-        r = P.Reckoner(1.0)
+        r = P.Reckoner()
         r.sync(10, 10)
         r.move(-500, -500, RECTS)
         self.assertEqual(r.coords, (0, 0))
 
     def test_clamps_into_current_output_over_a_void(self):
-        r = P.Reckoner(1.0)
+        r = P.Reckoner()
         r.sync(5100, 1400)
         r.move(100, 0, RECTS)
         self.assertEqual(r.coords, (5119, 1400))
 
 
 class MouseTest(unittest.TestCase):
+    def mouse(self):
+        return P.Mouse(pattern="/nonexistent/*", source=FakeSource())
+
     def test_buttons_wheel_motion(self):
-        m = P.Mouse(pattern="/nonexistent/*")
-        m.feed(ev(1, 0x110, 1) + ev(2, 0, 4) + ev(2, 1, -3) + ev(2, 8, -1))
-        self.assertEqual(m.read(), (0x100, [1], -1, 4, -3))
-        m.feed(ev(1, 0x110, 0))
+        m = self.mouse()
+        m.source.events = [("button", 0x110, True), ("motion", 4.5, -3.25),
+                           ("motion", 1.0, 0.0), ("scroll", 0, 120.0)]
+        self.assertEqual(m.read(), (0x100, [1], -1, 5.5, -3.25))
+        m.source.events = [("button", 0x110, False)]
         self.assertEqual(m.read(), (0, [], 0, 0, 0))
 
-    def test_keyboard_keys_ignored(self):
-        m = P.Mouse(pattern="/nonexistent/*")
-        m.feed(ev(1, 30, 1))
+    def test_other_buttons_ignored(self):
+        m = self.mouse()
+        m.source.events = [("button", 0x113, True)]
         self.assertEqual(m.read(), (0, [], 0, 0, 0))
+
+    def test_unplug_releases_buttons(self):
+        m = self.mouse()
+        m.devices["/dev/input/event0"] = "dev"
+        m.source.events = [("button", 0x110, True), ("removed", "dev")]
+        self.assertEqual(m.read()[0], 0)
+        self.assertEqual(m.devices, {})
 
     def test_capability_bits(self):
         self.assertTrue(P.has_bit("1f0000 0 0 0 0", 0x110, 64))
         self.assertFalse(P.has_bit("120013", 0x110, 64))
+
+
+class AccelSettingsTest(unittest.TestCase):
+    def test_follows_the_compositor_config(self):
+        values = {"input.mouse.accel_profile": "adaptive", "input.mouse.sensitivity": "0.4",
+                  "input.touchpad.accel_profile": "flat", "input.touchpad.sensitivity": "x"}
+        settings = P.accel_settings(lambda key, default: values.get(key, default))
+        self.assertEqual(settings, {"mouse": (P.ADAPTIVE, .4), "touchpad": (P.FLAT, 0.0)})
+
+    def test_unset_profile_keeps_the_device_default(self):
+        settings = P.accel_settings(lambda key, default: default)
+        self.assertEqual(settings["mouse"], (None, 0.0))
 
 
 class ResyncTest(unittest.TestCase):

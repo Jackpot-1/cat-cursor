@@ -32,20 +32,22 @@ This is not a custom mouse pointer replacement.
 Umbriel has no interface that reports the cursor position, so the companion
 works it out itself:
 
-- Motion, clicks and scrolling are read from `/dev/input`. Your user needs to
-  be in the `input` group (`sudo usermod -aG input "$USER"`, then log in
+- Motion, clicks and scrolling are read from `/dev/input` through libinput.
+  Your user needs to be in the `input` group (`sudo usermod -aG input "$USER"`, then log in
   again). Only devices with a left mouse button are opened. Note that group
   membership lets any program you run read all input devices.
-- The position is integrated from mouse motion, which needs
-  `accel_profile = "flat"` under `[input.mouse]` in Umbriel's config.
+- The position is integrated from that motion. libinput is configured with the
+  `accel_profile` and `sensitivity` from Umbriel's `[input.mouse]` and
+  `[input.touchpad]` settings, so any profile works. Restart the companion
+  after changing them; per-device `[[input.device]]` overrides are not read.
 - A transparent layer-shell surface on each monitor locates the pointer at
   start-up, after Umbriel moves focus, and at most every 20 seconds once the
   mouse rests. It accepts input for up to 0.12 s, so a tooltip may close or a
   click made in that instant may be lost.
 
-The position can be off after a game locks the pointer (until the next
-correction), and touchpads are not tracked between corrections. GTK layer
-shell (`gtk-layer-shell` on Fedora and Arch) is required.
+The position can be off after a game locks the pointer, until the next
+correction. libinput and GTK layer shell (`gtk-layer-shell` on Fedora and
+Arch) are required.
 
 ## Install
 

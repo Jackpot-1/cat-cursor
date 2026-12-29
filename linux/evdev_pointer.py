@@ -1,15 +1,19 @@
 """Global pointer for Wayland compositors with no cursor-position interface
 (Umbriel and friends).
 
-* Motion, buttons and wheel come from evdev (needs read access to /dev/input,
-  i.e. the "input" group). Only devices with a left mouse button are opened.
-* With a flat acceleration profile one mouse count is a fixed number of screen
-  pixels, so the position is integrated from the motion.
+* Motion, buttons and wheel come from /dev/input through libinput (needs read
+  access, i.e. the "input" group). Only devices with a left mouse button are
+  opened.
+* libinput is the library the compositor itself uses, so configured with the
+  same acceleration profile and speed it produces the same pointer motion,
+  from which the position is integrated.
 * The integration is anchored by a "probe": a transparent layer-shell surface
   per monitor that accepts input just long enough to learn where the pointer
   is. It runs at start-up, when Umbriel moves focus (which may warp the pointer
   without any mouse motion) and, to correct drift, after the mouse rests.
 """
+import ctypes as C
+import ctypes.util
 import glob
 import json
 import os
@@ -18,9 +22,10 @@ import struct
 import subprocess
 import time
 
-EVENT = struct.Struct("llHHi")  # struct input_event
-EV_KEY, EV_REL = 1, 2
-REL_X, REL_Y, REL_HWHEEL, REL_WHEEL = 0, 1, 6, 8
+# libinput.h
+DEVICE_REMOVED, MOTION, BUTTON = 2, 400, 402
+SCROLLS = (404, 405, 406)  # wheel, finger, continuous
+FLAT, ADAPTIVE = 1, 2
 BUTTONS = {0x110: 1, 0x112: 2, 0x111: 3}  # left, middle, right -> X11 numbers
 
 
@@ -31,13 +36,106 @@ def has_bit(capability_words, bit, word_bits=struct.calcsize("l") * 8):
     return index < len(words) and bool(int(words[index], 16) >> (bit % word_bits) & 1)
 
 
+class _Interface(C.Structure):
+    OPEN = C.CFUNCTYPE(C.c_int, C.c_char_p, C.c_int, C.c_void_p)
+    CLOSE = C.CFUNCTYPE(None, C.c_int, C.c_void_p)
+    _fields_ = [("open_restricted", OPEN), ("close_restricted", CLOSE)]
+
+
+def _open(path, flags, _data):
+    try:
+        return os.open(path, flags)
+    except OSError as error:
+        return -error.errno
+
+
+class LibinputSource:
+    """Pointer events from chosen devices. Anything else is dropped unread."""
+
+    def __init__(self, settings):
+        self.settings = settings
+        lib = self.lib = C.CDLL(ctypes.util.find_library("input") or "libinput.so.10")
+        P, I, D, U = C.c_void_p, C.c_int, C.c_double, C.c_uint32
+
+        def declare(name, result, *arguments):
+            function = getattr(lib, "libinput_" + name)
+            function.restype, function.argtypes = result, list(arguments)
+
+        declare("path_create_context", P, C.POINTER(_Interface), P)
+        declare("path_add_device", P, P, C.c_char_p)
+        declare("dispatch", I, P)
+        declare("get_event", P, P)
+        declare("unref", P, P)
+        declare("event_get_type", I, P)
+        declare("event_get_device", P, P)
+        declare("event_get_pointer_event", P, P)
+        declare("event_destroy", None, P)
+        declare("event_pointer_get_dx", D, P)
+        declare("event_pointer_get_dy", D, P)
+        declare("event_pointer_get_button", U, P)
+        declare("event_pointer_get_button_state", I, P)
+        declare("event_pointer_has_axis", I, P, I)
+        declare("event_pointer_get_scroll_value", D, P, I)
+        declare("device_config_tap_get_finger_count", I, P)
+        declare("device_config_accel_set_profile", I, P, I)
+        declare("device_config_accel_set_speed", I, P, D)
+        # The callbacks must outlive the context.
+        self.interface = _Interface(_Interface.OPEN(_open),
+                                    _Interface.CLOSE(lambda fd, _: os.close(fd)))
+        self.context = lib.libinput_path_create_context(C.byref(self.interface), None)
+        if not self.context:
+            raise RuntimeError("libinput could not be initialised")
+
+    def add(self, path):
+        lib = self.lib
+        device = lib.libinput_path_add_device(self.context, path.encode())
+        if not device:
+            return None
+        kind = "touchpad" if lib.libinput_device_config_tap_get_finger_count(device) else "mouse"
+        profile, speed = self.settings[kind]
+        if profile is not None:
+            lib.libinput_device_config_accel_set_profile(device, profile)
+        lib.libinput_device_config_accel_set_speed(device, speed)
+        return device
+
+    def drain(self):
+        lib, events = self.lib, []
+        lib.libinput_dispatch(self.context)
+        while True:
+            event = lib.libinput_get_event(self.context)
+            if not event:
+                return events
+            kind = lib.libinput_event_get_type(event)
+            if kind == DEVICE_REMOVED:
+                events.append(("removed", lib.libinput_event_get_device(event)))
+            elif kind in (MOTION, BUTTON) or kind in SCROLLS:
+                pointer = lib.libinput_event_get_pointer_event(event)
+                if kind == MOTION:
+                    events.append(("motion", lib.libinput_event_pointer_get_dx(pointer),
+                                   lib.libinput_event_pointer_get_dy(pointer)))
+                elif kind == BUTTON:
+                    events.append(("button", lib.libinput_event_pointer_get_button(pointer),
+                                   lib.libinput_event_pointer_get_button_state(pointer) == 1))
+                else:
+                    for axis in (0, 1):  # vertical, horizontal
+                        if lib.libinput_event_pointer_has_axis(pointer, axis):
+                            events.append(("scroll", axis,
+                                           lib.libinput_event_pointer_get_scroll_value(pointer, axis)))
+            lib.libinput_event_destroy(event)
+
+    def close(self):
+        if self.context:
+            self.lib.libinput_unref(self.context)
+            self.context = None
+
+
 class Mouse:
-    def __init__(self, pattern="/sys/class/input/event*"):
+    def __init__(self, pattern="/sys/class/input/event*", source=None, settings=None):
         self.pattern = pattern
+        self.source = source or LibinputSource(settings or accel_settings(umbriel_setting))
         self.devices = {}
         self.held = set()
-        self.clicks = []
-        self.wheel = self.dx = self.dy = self.reads = 0
+        self.reads = 0
 
     def scan(self):
         for entry in glob.glob(self.pattern):
@@ -48,56 +146,40 @@ class Mouse:
                 with open(entry + "/device/capabilities/key") as f:
                     if not has_bit(f.read(), 0x110):  # BTN_LEFT
                         continue
-                self.devices[path] = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
             except OSError:
-                pass
-
-    def feed(self, data):
-        for offset in range(0, len(data) - EVENT.size + 1, EVENT.size):
-            _, _, kind, code, value = EVENT.unpack_from(data, offset)
-            if kind == EV_KEY and code in BUTTONS:
-                if value == 1:
-                    self.held.add(BUTTONS[code])
-                    self.clicks.append(BUTTONS[code])
-                elif value == 0:
-                    self.held.discard(BUTTONS[code])
-            elif kind == EV_REL:
-                if code == REL_X:
-                    self.dx += value
-                elif code == REL_Y:
-                    self.dy += value
-                elif code in (REL_WHEEL, REL_HWHEEL) and value:
-                    self.wheel += 1 if value > 0 else -1
+                continue
+            device = self.source.add(path) if os.access(path, os.R_OK) else None
+            if device:
+                self.devices[path] = device
 
     def read(self):
         """Return (held_mask, new_clicks, wheel_steps, dx, dy)."""
         if self.reads % 120 == 0:  # about every two seconds: hotplug
             self.scan()
         self.reads += 1
-        for path, fd in list(self.devices.items()):
-            try:
-                for _ in range(16):
-                    data = os.read(fd, EVENT.size * 64)
-                    if not data:
-                        break
-                    self.feed(data)
-            except BlockingIOError:
-                pass
-            except OSError:  # unplugged
-                os.close(fd)
-                del self.devices[path]
+        clicks, wheel, dx, dy = [], 0, 0, 0
+        for event in self.source.drain():
+            if event[0] == "motion":
+                dx, dy = dx + event[1], dy + event[2]
+            elif event[0] == "button" and event[1] in BUTTONS:
+                if event[2]:
+                    self.held.add(BUTTONS[event[1]])
+                    clicks.append(BUTTONS[event[1]])
+                else:
+                    self.held.discard(BUTTONS[event[1]])
+            elif event[0] == "scroll" and event[2]:
+                step = 1 if event[2] > 0 else -1
+                wheel += -step if event[1] == 0 else step  # up and right are positive
+            elif event[0] == "removed":
+                self.devices = {p: d for p, d in self.devices.items() if d != event[1]}
                 self.held.clear()
         mask = 0
         for button in self.held:
             mask |= 0x100 << (button - 1)  # same layout as the X11 backend
-        result = (mask, self.clicks, self.wheel, self.dx, self.dy)
-        self.clicks = []
-        self.wheel = self.dx = self.dy = 0
-        return result
+        return mask, clicks, wheel, dx, dy
 
     def close(self):
-        for fd in self.devices.values():
-            os.close(fd)
+        self.source.close()
         self.devices.clear()
 
 
@@ -107,8 +189,7 @@ def _inside(x, y, rect):
 
 
 class Reckoner:
-    def __init__(self, factor):
-        self.factor = factor
+    def __init__(self):
         self.coords = None
 
     def sync(self, x, y):
@@ -118,7 +199,7 @@ class Reckoner:
         if self.coords is None or not (dx or dy) or not rects:
             return
         x, y = self.coords
-        nx, ny = x + dx * self.factor, y + dy * self.factor
+        nx, ny = x + dx, y + dy
         if not any(_inside(nx, ny, r) for r in rects):
             rx, ry, w, h = next((r for r in rects if _inside(x, y, r)), rects[0])
             nx = min(max(nx, rx), rx + w - 1)
@@ -272,6 +353,20 @@ def umbriel_setting(key, default):
         return default
 
 
+def accel_settings(get):
+    """{"mouse"|"touchpad": (libinput profile or None, speed)} from Umbriel."""
+    settings = {}
+    for kind in ("mouse", "touchpad"):
+        profile = {"flat": FLAT, "adaptive": ADAPTIVE}.get(
+            get(f"input.{kind}.accel_profile", ""))
+        try:
+            speed = float(get(f"input.{kind}.sensitivity", "0"))
+        except ValueError:
+            speed = 0.0
+        settings[kind] = (profile, speed)
+    return settings
+
+
 class Probe:
     """One-shot pointer locator built from invisible layer-shell surfaces."""
     TIMEOUT_MS = 120
@@ -372,12 +467,7 @@ class EvdevPointer:
         if not self.mouse.devices:
             raise RuntimeError('No readable mouse in /dev/input. Add yourself to the '
                                '"input" group and log in again.')
-        self.flat = umbriel_setting("input.mouse.accel_profile", "flat") == "flat"
-        try:
-            speed = float(umbriel_setting("input.mouse.sensitivity", "0"))
-        except ValueError:
-            speed = 0.0
-        self.reckoner = Reckoner(max(.005, 1 + speed))  # libinput flat profile
+        self.reckoner = Reckoner()
         self.probe = Probe(self._found)
         self.focus = FocusWatch()
         self.focus_pending = False
@@ -429,8 +519,6 @@ class EvdevPointer:
     def status(self):
         if not self.ready:
             return "Wayland · Finding the pointer…"
-        if not self.flat:
-            return "Wayland · Set a flat mouse acceleration profile for accurate tracking"
         return "Wayland · Global movement, clicks and scrolling"
 
     def close(self):
