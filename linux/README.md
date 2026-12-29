@@ -15,8 +15,8 @@ opacity, toy and idle/napping behaviour in the settings window.
   click/drag/scroll reactions on Plasma 6.3+.
 - **X11/Xorg** with compositing enabled: existing GTK/XInput2 backend with
   global click, drag and scroll reactions.
-- **Other Wayland compositors (including niri)**: not supported yet. This
-  implementation uses KWin's compositor-specific positioning API.
+- **Umbriel**: supported through an evdev backend (see below).
+- **Other Wayland compositors (including niri)**: not supported yet.
 
 Check your session with `echo "$XDG_SESSION_TYPE"`. The launcher automatically
 chooses the appropriate backend.
@@ -26,6 +26,26 @@ KDE Wayland's scripting API provides global pointer movement. The optional
 scrolling, so the same roll, click attacks, drag and sound triggers work as
 on X11. Without that extension the pet still follows, plays and naps.
 This is not a custom mouse pointer replacement.
+
+## Umbriel
+
+Umbriel has no interface that reports the cursor position, so the companion
+works it out itself:
+
+- Motion, clicks and scrolling are read from `/dev/input`. Your user needs to
+  be in the `input` group (`sudo usermod -aG input "$USER"`, then log in
+  again). Only devices with a left mouse button are opened. Note that group
+  membership lets any program you run read all input devices.
+- The position is integrated from mouse motion, which needs
+  `accel_profile = "flat"` under `[input.mouse]` in Umbriel's config.
+- A transparent layer-shell surface on each monitor locates the pointer at
+  start-up, after Umbriel moves focus, and at most every 20 seconds once the
+  mouse rests. It accepts input for up to 0.12 s, so a tooltip may close or a
+  click made in that instant may be lost.
+
+The position can be off after a game locks the pointer (until the next
+correction), and touchpads are not tracked between corrections. GTK layer
+shell (`gtk-layer-shell` on Fedora and Arch) is required.
 
 ## Install
 
